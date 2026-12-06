@@ -74,7 +74,7 @@ func (a *app) wallView(c *ui.Context, k colors) {
 	bottom := a.scroll.Y + viewH*1.6
 	hoverSeen := false
 	sc.Children(func() {
-		ui.Box(c).Width(inner+2*wallPad).Height(a.contentH+2*wallPad+40).Padding(wallPad).Children(func() {
+		ui.Box(c).Width(inner + 2*wallPad).Height(a.contentH + 2*wallPad + 40).Padding(wallPad).Children(func() {
 			ui.Box(c).Fill().Children(func() {
 				for i, r := range a.rects {
 					if !r.intersectsY(top, bottom) {
@@ -136,7 +136,7 @@ func (a *app) tile(c *ui.Context, k colors, i int, r rect, visible bool) bool {
 				ui.Text(c, m.Name).FontSize(11).TextColor(k.faint).SingleLine().MaxWidth(r.W - 16)
 			})
 		}
-		if player != nil && player.Ready() {
+		if player != nil {
 			ui.Video(c.Key("vid"), player).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Scale(zoom, zoom).
 				Transition(ui.ElementTransition{Enter: &ui.Motion{Opacity: 0}, Duration: 250 * time.Millisecond})
 		}
@@ -209,7 +209,7 @@ func (a *app) tileChrome(c *ui.Context, k colors, m *Media, r rect, hovered, sel
 		})
 		if player != nil && player.Ready() && player.Duration() > 0 {
 			f := float32(player.Position().Seconds() / player.Duration().Seconds())
-			ui.Box(c).Absolute().Left(0).Bottom(0).Height(2.5).WidthPercent(clamp(f, 0, 1)*100).Background(k.accent).PassThrough()
+			ui.Box(c).Absolute().Left(0).Bottom(0).Height(2.5).WidthPercent(clamp(f, 0, 1) * 100).Background(k.accent).PassThrough()
 			c.After(100 * time.Millisecond)
 		}
 	}
@@ -339,10 +339,13 @@ func (a *app) liveView(c *ui.Context, k colors) {
 					player.SetMuted(!hovered)
 				}
 				t.Children(func() {
-					if player != nil && player.Ready() {
-						ui.Video(c, player).Fill().Fit(ui.Cover)
-					} else if bmp := a.pics.get(m, sizeFor(max(r.W, r.H))); bmp != nil {
-						ui.Image(c, bmp).Fill().Fit(ui.Cover).Transition(ui.ElementTransition{Match: picMatch{m.ID}})
+					if player == nil || !player.Ready() {
+						if bmp := a.pics.get(m, sizeFor(max(r.W, r.H))); bmp != nil {
+							ui.Image(c, bmp).Fill().Fit(ui.Cover).Transition(ui.ElementTransition{Match: picMatch{m.ID}})
+						}
+					}
+					if player != nil {
+						ui.Video(c, player).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
 					}
 					if hovered {
 						ui.Row(c).Absolute().Left(10).Bottom(10).Padding(4, 9).Gap(6).Radius(99).AlignItems(ui.Center).

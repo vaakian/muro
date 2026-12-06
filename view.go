@@ -12,7 +12,7 @@ import (
 // palette of the app, over the toolkit's theme.
 type colors struct {
 	bg, side, panel, raised, hover, line, text, muted, faint, accent, accentSoft, scrim ui.Color
-	dark                                                                             bool
+	dark                                                                                bool
 }
 
 func (a *app) colors() colors {
@@ -182,7 +182,7 @@ func (a *app) sideHeader(c *ui.Context, k colors, title string, add func()) {
 	ui.Row(c).Padding(4, 6, 4, 10).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, title).FontSize(11).FontWeight(600).TextColor(k.faint).LetterSpacing(0.4).Grow(1)
 		if add != nil {
-			b := ui.ButtonBase(c.Key("add-"+title)).Padding(3).Radius(6).Label("Add to " + title).Tooltip("Add…")
+			b := ui.ButtonBase(c.Key("add-" + title)).Padding(3).Radius(6).Label("Add to " + title).Tooltip("Add…")
 			if b.Hovered() {
 				b.Background(k.hover)
 			}

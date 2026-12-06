@@ -171,7 +171,7 @@ func (a *app) viewerView(c *ui.Context, k colors) {
 	m = v.cur()
 
 	ui.Overlay(c, func() {
-		backdrop := ui.Box(c.Key("viewer")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(5, 5, 7, 0.97)).
+		backdrop := ui.Box(c.Key("viewer")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(5, 5, 7, 0.985)).
 			Transition(ui.ElementTransition{Enter: &ui.Motion{Opacity: 0}, Duration: 220 * time.Millisecond})
 		if x, y, ok := backdrop.PointerPosition(); ok && (x != v.lastPtr.X || y != v.lastPtr.Y) {
 			v.lastPtr = ui.Point{X: x, Y: y}
@@ -252,7 +252,7 @@ func (a *app) viewerView(c *ui.Context, k colors) {
 			})
 			// A slideshow's progress, a hairline along the top.
 			if v.slideshow && progress > 0 {
-				ui.Box(c).Absolute().Top(0).Left(0).Height(2).WidthPercent(clamp(progress, 0, 1)*100).Background(k.accent.Alpha(0.9))
+				ui.Box(c).Absolute().Top(0).Left(0).Height(2).WidthPercent(clamp(progress, 0, 1) * 100).Background(k.accent.Alpha(0.9))
 			}
 		})
 	})
@@ -345,10 +345,16 @@ func (a *app) viewerStage(c *ui.Context, k colors, v *viewer, m *Media, player *
 		item := ui.Box(c.Key(m.ID)).Absolute().Top(0).Left(0).Right(0).Bottom(0).Padding(56, 24, 24, 24).Transition(tr)
 		item.Children(func() {
 			switch {
-			case m.Kind == KindVideo && player != nil && player.Ready():
-				ui.Video(c, player).Fill().Fit(ui.Contain).Radius(4)
-			case m.Kind == KindAnimated && player != nil && player.Ready():
-				ui.Video(c, player).Fill().Fit(ui.Contain)
+			case m.Kind.moves() && player != nil:
+				if !player.Ready() {
+					if bmp := a.pics.get(m, picLarge); bmp != nil {
+						ui.Image(c, bmp).Fill().Fit(ui.Contain)
+					}
+				}
+				ui.Video(c, player).Absolute().Top(56).Left(24).Right(24).Bottom(24).Fit(ui.Contain)
+				if !player.Ready() && v.playerErr == nil {
+					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Children(func() { ui.Spinner(c) })
+				}
 			default:
 				bmp := a.pics.get(m, picFull)
 				if bmp == nil {
@@ -378,10 +384,7 @@ func (a *app) viewerStage(c *ui.Context, k colors, v *viewer, m *Media, player *
 					img.Transition(ui.ElementTransition{Match: picMatch{m.ID}, Fly: true, Animation: &ui.Snappy})
 				}
 			}
-			if m.Kind == KindVideo && (player == nil || !player.Ready()) {
-				if bmp := a.pics.get(m, picLarge); bmp != nil {
-					ui.Image(c, bmp).Fill().Fit(ui.Contain).Opacity(0.6)
-				}
+			if m.Kind == KindVideo && (player == nil || v.playerErr != nil) {
 				if v.playerErr != nil {
 					ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(8).Children(func() {
 						ui.Text(c, "This video can’t play here").FontSize(15).FontWeight(600).TextColor(white)
@@ -390,8 +393,6 @@ func (a *app) viewerStage(c *ui.Context, k colors, v *viewer, m *Media, player *
 							a.openExternal(m)
 						}
 					})
-				} else {
-					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Children(func() { ui.Spinner(c) })
 				}
 			}
 		})
@@ -511,7 +512,7 @@ func (a *app) videoControls(c *ui.Context, k colors, v *viewer, p *ui.VideoPlaye
 					}
 					h := b2f(hover, 6, 4)
 					ui.Box(c).FillWidth().Height(h).Radius(3).Background(ui.RGBA(255, 255, 255, 0.18)).Children(func() {
-						ui.Box(c).Height(h).WidthPercent(clamp(f, 0, 1)*100).Radius(3).Background(k.accent)
+						ui.Box(c).Height(h).WidthPercent(clamp(f, 0, 1) * 100).Radius(3).Background(k.accent)
 					})
 				})
 				ui.Text(c, clock(dur)).FontSize(11).TextColor(dim).FontFeatures("tnum").Width(40)
@@ -558,7 +559,7 @@ func (a *app) filmstrip(c *ui.Context, k colors, v *viewer) {
 	const h = 54
 	from := max(0, v.idx-40)
 	to := min(len(v.list), v.idx+41)
-	strip := ui.ScrollHorizontal(c.Key("film")).TrackScroll(&v.film).Height(h + 20).Shrink(0).Padding(6, 16, 14, 16).Gap(4).Scrollbars(false)
+	strip := ui.ScrollHorizontal(c.Key("film")).TrackScroll(&v.film).Height(h+20).Shrink(0).Padding(6, 16, 14, 16).Gap(4).Scrollbars(false)
 	strip.Children(func() {
 		ui.Row(c).Gap(4).AlignItems(ui.Center).Margin(0, ui.Auto).Children(func() {
 			for i := from; i < to; i++ {

@@ -14,8 +14,8 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
-	"strings"
 	"strconv"
+	"strings"
 	"time"
 
 	_ "golang.org/x/image/bmp"

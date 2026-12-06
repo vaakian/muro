@@ -93,7 +93,7 @@ func (a *app) canvasView(c *ui.Context, k colors) {
 		cm = &camera{zoom: 1}
 		a.cams[b.ID] = cm
 	}
-	stage := ui.Box(c.Key("canvas-"+b.ID)).Grow(1).MinHeight(0).Clip()
+	stage := ui.Box(c.Key("canvas-" + b.ID)).Grow(1).MinHeight(0).Clip()
 	sb := stage.Bounds()
 	if !cm.fitted && sb.W > 0 {
 		a.fitCanvas(b, cm, sb.W, sb.H)
@@ -244,10 +244,13 @@ func (a *app) canvasItem(c *ui.Context, k colors, b *Board, p *Placement, m *Med
 		}
 	}
 	item.Children(func() {
-		if player != nil && player.Ready() {
-			ui.Video(c, player).Fill().Fit(ui.Cover).Radius(3)
-		} else if bmp := a.pics.get(m, sizeFor(screenW)); bmp != nil {
-			ui.Image(c, bmp).Fill().Fit(ui.Cover).Radius(3).Transition(ui.ElementTransition{Match: picMatch{m.ID}})
+		if player == nil || !player.Ready() {
+			if bmp := a.pics.get(m, sizeFor(screenW)); bmp != nil {
+				ui.Image(c, bmp).Fill().Fit(ui.Cover).Radius(3).Transition(ui.ElementTransition{Match: picMatch{m.ID}})
+			}
+		}
+		if player != nil {
+			ui.Video(c, player).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Radius(3)
 		}
 		if sel {
 			ui.Box(c).Absolute().Top(-3/cm.zoom).Left(-3/cm.zoom).Right(-3/cm.zoom).Bottom(-3/cm.zoom).

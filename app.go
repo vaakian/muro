@@ -82,8 +82,8 @@ type app struct {
 	dropHover    bool
 	pendingToast []string
 	frame        int64
-	scanNote  string
-	lastScan  time.Time
+	scanNote     string
+	lastScan     time.Time
 }
 
 func newApp(store *Store, lib *Library, pics *Pictures) *app {

@@ -1,0 +1,115 @@
+<div align="center">
+
+# Muro
+
+**A native wall for your photos and videos.**
+Pin them anywhere, layer them, turn and resize them like prints on a studio wall, then tidy up in one click.
+
+[Download for macOS](https://github.com/vaakian/muro/releases/latest) · [What's new](CHANGELOG.md) · [中文](#中文简介)
+
+![Muro: a moodboard wall with the library drawer](docs/wall.jpg)
+
+</div>
+
+Muro is built with [MyGo](https://github.com/egoist/mygo)'s native UI: no web view, one Go binary, GPU-drawn, and fast on libraries of thousands of files.
+
+## Features
+
+**A free canvas**
+- Put photos, videos and GIFs anywhere on an infinite wall: drag them from the library drawer, double-click them, or drop files from Finder.
+- Move, resize from any corner (proportions kept, the opposite corner fixed), rotate with the knob (Shift snaps to 15°), and flip.
+- Layer them: bring to front, send to back, or one step at a time.
+- Frames: plain, rounded, polaroid, circle, or floating with a deep shadow.
+- Names: off, on hover, or always, shown borderless over the picture or in a polaroid's strip.
+- Lock items in place, duplicate them, copy and paste them, even between walls.
+- Select with a click, Shift/⌘-click or a marquee. Snapping guides align items to each other's edges and centers.
+- Unlimited undo and redo for every change.
+- Pan with two fingers, Space-drag or the middle button. Zoom by pinching or with ⌘-scroll.
+
+**Arrange in one click**
+
+![The Arrange panel](docs/arrange.jpg)
+
+- **Layouts**: grid, masonry, rows, line, column, circle, fan, pile, scatter.
+- **Tidy**: spread overlapping items apart, straighten, tilt, same width or height, smaller or larger.
+- **Align and distribute** the items you've selected.
+- **Order by**: as placed, name, date, kind, size, **color**, or at random.
+
+Tools apply to the selection, or to the whole wall when nothing is selected.
+
+**Library and viewing**
+- Add folders: Muro scans them in the background, keeps an index, and caches thumbnails on disk. It reads JPEG, PNG, WebP, HEIC, GIF, MP4, MOV, MKV and more.
+- The library drawer browses All Media, Photos, Videos, Favorites or a single folder, with search and sorting. A ✓ marks what's already on the wall.
+- Videos play on the wall. Hover over a selected video to hear it.
+- A full-screen viewer with zoom, pan, a filmstrip, video controls and a slideshow with Ken Burns motion.
+- Keep as many walls as you like. A command palette (⌘K) reaches every action.
+
+## Install
+
+Download the latest `.dmg` from [Releases](https://github.com/vaakian/muro/releases/latest), open it, and drag **Muro** to Applications.
+
+The app is ad-hoc signed and not notarized, so on first launch macOS may refuse to open it. Right-click Muro → **Open**, or run:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Muro.app
+```
+
+Muro works without extra tools. If [FFmpeg](https://ffmpeg.org) is installed (`brew install ffmpeg`), it is used for video posters and for videos that macOS can't preview.
+
+## Keyboard
+
+| Action | Keys |
+| --- | --- |
+| Command palette | ⌘K |
+| Add folder · New wall | ⌘O · ⌘N |
+| Library drawer · Sidebar | ⇧⌘L · ⌘\ |
+| Undo · Redo | ⌘Z · ⇧⌘Z |
+| Select all · Deselect | ⌘A · Esc |
+| Duplicate · Copy · Cut · Paste | ⌘D · ⌘C · ⌘X · ⌘V |
+| Remove from wall | ⌫ |
+| Bring forward · Send backward | ] · [ |
+| Bring to front · Send to back | ⌘] · ⌘[ |
+| Rotate 15° · Flip | R / ⇧R · H |
+| Frame (plain … floating) | ⌥1 – ⌥5 |
+| Lock / unlock | ⌘L |
+| Names: off / hover / always | ⌥⌘N |
+| Nudge | Arrows (Shift: ×10) |
+| Zoom in · out · 100% | = · − · ⌘0 |
+| Fit all · Fit selection | ⇧1 · ⇧2 |
+| Pan | Space-drag, two fingers |
+| Move without snapping | Hold ⌘ while dragging |
+| Open in viewer · Present | Return · P |
+
+## Build from source
+
+You need Go 1.27 or later on macOS. MyGo needs no cgo; its CLI is pinned in `go.mod` as a tool.
+
+```sh
+git clone https://github.com/vaakian/muro && cd muro
+go run . ~/Pictures                 # run, adding a folder to the library
+go test ./...                       # tests
+go tool mygo build -platform darwin/universal   # Muro.app and a .dmg in build/
+```
+
+## How it's made
+
+| File | What it does |
+| --- | --- |
+| `main.go` | App, window and menus |
+| `model.go` | Media, walls, placements, settings, and the JSON store |
+| `library.go`, `probe.go` | Folder scanning, the index, and image/video probing (MP4 boxes, EXIF) |
+| `thumbs.go` | Thumbnail pipeline: disk cache, decode workers, HEIC and video posters |
+| `canvas.go` | The wall: camera, selection, drag, snapping, resize, rotate, layers, history |
+| `canvasui.go` | Floating selection bar, bottom toolbar, Arrange panel |
+| `arrange.go` | Pure layout and tidy algorithms behind Arrange |
+| `drawer.go` | The library drawer |
+| `viewer.go` | Full-screen viewer and slideshow |
+| `view.go`, `app.go` | Window layout, sidebar, commands, actions |
+
+Releases are built by GitHub Actions: pushing a tag `vX.Y.Z` tests, builds a universal `.dmg` and zipped `.app`, and publishes them with the notes from [CHANGELOG.md](CHANGELOG.md).
+
+## 中文简介
+
+Muro 是一款用 [MyGo](https://github.com/egoist/mygo) 原生 UI 编写的 macOS 媒体墙应用。图片、视频、GIF 可以在无限画布上自由摆放、叠放、旋转和缩放，可以加相框（拍立得、圆形、悬浮阴影等），名称支持隐藏、悬停显示或始终显示，所有操作都能撤销和重做。
+
+底部的「Arrange」提供一键排版（网格、瀑布流、环形、扇形、堆叠、散落等）和整理工具（推开重叠、摆正、对齐、等距分布），可以按名称、日期、大小或颜色排序。右侧抽屉浏览资料库，拖进来或双击就能上墙。从 [Releases](https://github.com/vaakian/muro/releases/latest) 下载 `.dmg` 安装即可。

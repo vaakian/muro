@@ -1,0 +1,19 @@
+# Changelog
+
+## v0.2.0
+
+The wall becomes a free canvas.
+
+- **Free placement**: move, resize from any corner, rotate with a knob (Shift snaps to 15°), flip, and layer any photo or video on an infinite wall.
+- **Frames**: plain, rounded, polaroid, circle and floating.
+- **Names**: off, on hover or always, borderless over the picture or in a polaroid's strip (⌥⌘N).
+- **Selection**: click, Shift/⌘-click and marquee; snapping guides to other items' edges and centers (hold ⌘ to move freely).
+- **Editing**: unlimited undo/redo, duplicate, copy/paste between walls, lock, nudge with the arrow keys.
+- **Arrange panel**: grid, masonry, rows, line, column, circle, fan, pile and scatter layouts; spread apart, straighten, tilt, same size, smaller/larger; align and distribute. Order by placement, name, date, kind, size, color or at random.
+- **Library drawer**: browse, search and sort the library beside the wall; drag or double-click to add, with ✓ on what's already placed.
+- Smooth camera: pinch, ⌘-scroll, Space-drag, middle-button pan, and gliding zoom to fit.
+- Handles stay held on fast pointer moves, and items drop exactly where you let go.
+
+## v0.1.0
+
+- First version: a native media library with masonry, justified, grid, mosaic and live-wall layouts, a full-screen viewer with video playback and slideshows, favorites, folders and walls.

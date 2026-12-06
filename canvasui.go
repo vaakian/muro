@@ -100,6 +100,21 @@ func (a *app) selectionToolbar(c *ui.Context, k colors, b *Board) {
 			if a.iconButton(c, "sel-back", icBack, tip(msg.SendToBack(), "⌘["), false, k).Clicked() {
 				a.layer(b, -2)
 			}
+			if moving := a.movingItems(b); len(moving) > 0 {
+				anyPlays := false
+				for i := range b.Items {
+					if moving[b.Items[i].UID] && a.plays(&b.Items[i]) {
+						anyPlays = true
+					}
+				}
+				ic, label := icPause, tip(msg.Pause(), "K")
+				if !anyPlays {
+					ic, label = icPlay, tip(msg.Play(), "K")
+				}
+				if a.iconButton(c, "sel-play", ic, label, false, k).Clicked() {
+					a.togglePlayback(b, moving)
+				}
+			}
 			divider(c, k)
 			if a.iconButton(c, "sel-rotate", icRotate, msg.Rotate90(), false, k).Clicked() {
 				a.edit(b, func(q *Placement, _ *Media) { q.Rot = normDeg(q.Rot + 90) })

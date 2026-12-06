@@ -338,5 +338,14 @@
   "expandSidebar": "Expand Sidebar",
   "collapseSidebar": "Collapse Sidebar",
   "done": "Done",
-  "allSettings": "All Settings…"
+  "allSettings": "All Settings…",
+  "play": "Play",
+  "pause": "Pause",
+  "cmdPlayPause": "Play or Pause Videos",
+  "infoRange": "Dynamic range",
+  "hdr": "HDR",
+  "hdrTitle": "High dynamic range",
+  "hdrOn": "The viewer shows HDR photos and videos as bright as your screen allows. On walls, HDR videos play from a copy tone mapped to standard range, so that their colors stay true.",
+  "hdrOff": "HDR needs the system's media frameworks, which this build of Muro doesn't include. HDR shows in standard range.",
+  "optionPlayWall": "Play videos and GIFs on walls"
 }

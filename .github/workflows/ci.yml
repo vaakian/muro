@@ -32,6 +32,9 @@ jobs:
       - name: mygo vet
         run: go tool mygo vet .
 
+      - name: Native module
+        run: go tool mygo native check modules/av
+
       - name: Test
         run: go test -race ./...
 

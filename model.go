@@ -43,7 +43,15 @@ type Media struct {
 	// Color is the picture's average color, 0xRRGGBB+1 (0 while unknown),
 	// for arranging by color.
 	Color uint32 `json:"color,omitempty"`
+	// HDR says a video's frames have a high dynamic range.
+	HDR bool `json:"hdr,omitempty"`
+	// Probed is the version of probing that found the above.
+	Probed int `json:"probed,omitempty"`
 }
+
+// probeVersion is bumped when probing finds more, for files to be probed
+// again: 2 found HDR.
+const probeVersion = 2
 
 // hue returns the hue of the media's average color, from 0 to 1, with
 // grays after the colors, darkest first.
@@ -151,7 +159,19 @@ type Placement struct {
 	Flip   bool    `json:"flip,omitempty"`
 	Frame  Frame   `json:"frame,omitempty"`
 	Locked bool    `json:"locked,omitempty"`
+	// Play is whether a video or GIF plays: PlayDefault as the settings
+	// say, else as the user chose for this item.
+	Play Playback `json:"play,omitempty"`
 }
+
+// Playback is whether an item that moves plays.
+type Playback int8
+
+const (
+	PlayDefault Playback = iota
+	PlayOn
+	PlayOff
+)
 
 // shape is the item's proportions in its frame: its height is
 // W/aspect + W*extra.
@@ -260,6 +280,8 @@ type Settings struct {
 	Frame Frame `json:"frame"`
 	// Grid shows the dot grid behind a wall.
 	Grid bool `json:"grid"`
+	// WallVideos plays the videos and GIFs of walls, but those paused.
+	WallVideos bool `json:"wallVideos"`
 }
 
 // Appearance is the look of the app: the system's, light or dark.
@@ -352,6 +374,7 @@ func defaultSettings() Settings {
 		Snap:       true,
 		DrawerW:    300,
 		Grid:       true,
+		WallVideos: true,
 	}
 }
 

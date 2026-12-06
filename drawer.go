@@ -240,7 +240,7 @@ func (a *app) drawerTile(c *ui.Context, k colors, b *Board, i int, r rect, onWal
 	tile.Drag(&dragMedia{ids: a.targets(m.ID)})
 	var player *ui.VideoPlayer
 	if m.Kind.moves() && visible && hovered {
-		player = a.play.get(a, m)
+		player = a.play.get(a, m.ID, m)
 	}
 	tile.Children(func() {
 		if bmp := a.pics.get(m, picSmall); bmp != nil {

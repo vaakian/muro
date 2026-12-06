@@ -24,7 +24,7 @@ type viewer struct {
 	zoom       float32
 	panX, panY float32
 
-	player    *ui.VideoPlayer
+	player    vplayer
 	playerFor string
 	playerErr error
 	muted     bool
@@ -90,8 +90,9 @@ func (v *viewer) close() {
 }
 
 // ensurePlayer opens the player of the current item, when it is a video,
-// and closes that of the item before.
-func (v *viewer) ensurePlayer(a *app) *ui.VideoPlayer {
+// and closes that of the item before: the system's for HDR, which shows
+// it in HDR, else native UI's.
+func (v *viewer) ensurePlayer(a *app) vplayer {
 	m := v.cur()
 	if v.playerFor == m.ID {
 		return v.player
@@ -103,15 +104,32 @@ func (v *viewer) ensurePlayer(a *app) *ui.VideoPlayer {
 	v.playerFor, v.playerErr = m.ID, nil
 	switch m.Kind {
 	case KindVideo:
-		p, err := video.Open(m.Path)
-		if err != nil {
-			v.playerErr = err
-			return nil
+		if view := a.hdrView(); m.HDR && view != nil {
+			view.Load(m.Path)
+			v.player = &hdrPlayer{view: view}
+		} else {
+			p, err := video.Open(m.Path)
+			if err != nil {
+				v.playerErr = err
+				return nil
+			}
+			v.player = uiPlayer{p}
 		}
-		v.player = p.SetVolume(v.volume).SetMuted(v.muted).SetLoop(v.loop && !v.slideshow)
+		v.player.setVolume(v.volume)
+		v.player.setMuted(v.muted)
+		v.player.setLoop(v.loop && !v.slideshow)
+		if hp, ok := v.player.(*hdrPlayer); ok {
+			hp.Play()
+		}
 	case KindAnimated:
 		// The pool decodes GIFs; the viewer takes its own from it.
-		return a.play.get(a, m)
+		if p := a.play.get(a, m.ID, m); p != nil {
+			return uiPlayer{p}
+		}
+		return nil
+	}
+	if v.player == nil {
+		return nil
 	}
 	return v.player
 }
@@ -133,6 +151,9 @@ func (a *app) viewerView(c *ui.Context, k colors) {
 	}
 
 	player := v.ensurePlayer(a)
+	if hp, ok := v.player.(*hdrPlayer); ok {
+		hp.refresh()
+	}
 	if v.player != nil {
 		if err := v.player.Err(); err != nil {
 			v.playerErr = err
@@ -209,6 +230,11 @@ func (a *app) viewerView(c *ui.Context, k colors) {
 					ui.Text(c, m.Name).FontSize(13).FontWeight(600).TextColor(white).SingleLine()
 					ui.Text(c, msg.ViewerCounter(v.idx+1, len(v.list))).FontSize(11).TextColor(ui.RGBA(255, 255, 255, 0.55)).FontFeatures("tnum")
 				})
+				_, nativeHDR := v.player.(*hdrPlayer)
+				if (m.Kind == KindVideo && nativeHDR) || a.photoIsHDR(m) {
+					ui.Text(c, msg.Hdr()).FontSize(10).FontWeight(700).LetterSpacing(0.6).TextColor(ui.RGB(255, 214, 102)).
+						Padding(2, 6).Radius(5).Border(1, ui.RGBA(255, 214, 102, 0.55)).Shrink(0).MarginLeft(4)
+				}
 				ui.Spacer(c)
 				dk := k
 				dk.muted, dk.text, dk.hover, dk.accentSoft = ui.RGBA(255, 255, 255, 0.75), white, ui.RGBA(255, 255, 255, 0.12), ui.RGBA(255, 255, 255, 0.16)
@@ -266,7 +292,7 @@ func (v *viewer) toggleSlideshow() {
 	v.slideshow = !v.slideshow
 	v.slideAt = time.Now()
 	if v.player != nil {
-		v.player.SetLoop(v.loop && !v.slideshow)
+		v.player.setLoop(v.loop && !v.slideshow)
 	}
 }
 
@@ -278,7 +304,7 @@ func (v *viewer) setZoom(z float32) {
 }
 
 // viewerStage is the picture or the video, with the arrows by its sides.
-func (a *app) viewerStage(c *ui.Context, k colors, v *viewer, m *Media, player *ui.VideoPlayer, progress float32) {
+func (a *app) viewerStage(c *ui.Context, k colors, v *viewer, m *Media, player vplayer, progress float32) {
 	white := ui.RGB(255, 255, 255)
 	stage := ui.Box(c.Key("stage")).Grow(1).MinHeight(0).Clip()
 	sb := stage.Bounds()
@@ -354,11 +380,25 @@ func (a *app) viewerStage(c *ui.Context, k colors, v *viewer, m *Media, player *
 						ui.Image(c, bmp).Fill().Fit(ui.Contain)
 					}
 				}
-				ui.Video(c, player).Absolute().Top(56).Left(24).Right(24).Bottom(24).Fit(ui.Contain)
+				switch p := player.(type) {
+				case uiPlayer:
+					ui.Video(c, p.VideoPlayer).Absolute().Top(56).Left(24).Right(24).Bottom(24).Fit(ui.Contain)
+				case *hdrPlayer:
+					ui.NativeView(c, p.view).Absolute().Top(56).Left(24).Right(24).Bottom(24)
+				}
 				if !player.Ready() && v.playerErr == nil {
 					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Children(func() { ui.Spinner(c) })
 				}
 			default:
+				// An HDR photo shows in the system's view, as bright as the
+				// screen allows, unless zoomed or pushed in by Ken Burns.
+				if a.photoIsHDR(m) && v.zoom <= 1.01 && !(v.slideshow && a.set().KenBurns) {
+					if view := a.photoView(); view != nil {
+						view.Load(m.Path)
+						ui.NativeView(c, view).Absolute().Top(56).Left(24).Right(24).Bottom(24)
+						break
+					}
+				}
 				bmp := a.pics.get(m, picFull)
 				if bmp == nil {
 					if a.pics.failed(m, picFull) {
@@ -464,7 +504,7 @@ func (v *viewer) clampPan(b ui.Rect) {
 	v.panY = clamp(v.panY, -my, my)
 }
 
-func togglePlay(p *ui.VideoPlayer) {
+func togglePlay(p vplayer) {
 	if p.Playing() {
 		p.Pause()
 	} else {
@@ -474,7 +514,7 @@ func togglePlay(p *ui.VideoPlayer) {
 
 // videoControls is the bar of a video: play, its time, the seek bar, the
 // sound, the speed and looping.
-func (a *app) videoControls(c *ui.Context, k colors, v *viewer, p *ui.VideoPlayer) {
+func (a *app) videoControls(c *ui.Context, k colors, v *viewer, p vplayer) {
 	white := ui.RGB(255, 255, 255)
 	dim := ui.RGBA(255, 255, 255, 0.7)
 	dk := k
@@ -525,12 +565,13 @@ func (a *app) videoControls(c *ui.Context, k colors, v *viewer, p *ui.VideoPlaye
 				}
 				if a.iconButton(c, "mute", vic, tip(msg.Mute(), "M"), false, dk).Clicked() {
 					v.muted = !v.muted
-					p.SetMuted(v.muted)
+					p.setMuted(v.muted)
 				}
 				vol := v.volume
 				if ui.Slider(c.Key("vol"), &vol, 0, 1).Width(70).Label(msg.Volume()).Changed() {
 					v.volume, v.muted = vol, false
-					p.SetVolume(vol).SetMuted(false)
+					p.setVolume(vol)
+					p.setMuted(false)
 				}
 				rate := ui.ButtonBase(c.Key("rate")).Padding(4, 6).Radius(6).Label(msg.Speed()).Tooltip(msg.Speed())
 				if rate.Hovered() {
@@ -542,13 +583,13 @@ func (a *app) videoControls(c *ui.Context, k colors, v *viewer, p *ui.VideoPlaye
 				rate.Menu(func(mn *ui.Menu) {
 					for _, r := range []float64{0.25, 0.5, 1, 1.25, 1.5, 2} {
 						if mn.Item(fmt.Sprintf("%gx", r)).Checked(p.Rate() == r).Chosen() {
-							p.SetRate(r)
+							p.setRate(r)
 						}
 					}
 				})
 				if a.iconButton(c, "loop", icRepeat, tip(msg.Loop(), "L"), v.loop, dk).Clicked() {
 					v.loop = !v.loop
-					p.SetLoop(v.loop)
+					p.setLoop(v.loop)
 				}
 			})
 	})
@@ -622,6 +663,9 @@ func (a *app) infoPanel(c *ui.Context, k colors, m *Media) {
 			if m.Duration > 0 {
 				row(msg.InfoDuration(), clock(m.Duration))
 			}
+			if m.HDR || a.photoIsHDR(m) {
+				row(msg.InfoRange(), msg.Hdr())
+			}
 			row(msg.InfoSize(), humanSize(m.Size))
 			row(msg.InfoModified(), i18n.FormatDate(i18n.Locale(), m.ModTime, i18n.DateOptions{Date: i18n.MediumStyle, Time: i18n.ShortStyle}))
 			row(msg.InfoFolder(), filepath.Dir(m.Path))
@@ -694,13 +738,13 @@ func (v *viewer) keys(c *ui.Context, a *app) {
 	case c.Shortcut(0, ui.KeyM):
 		v.muted = !v.muted
 		if v.player != nil {
-			v.player.SetMuted(v.muted)
+			v.player.setMuted(v.muted)
 		}
 		wake()
 	case c.Shortcut(0, ui.KeyL):
 		v.loop = !v.loop
 		if v.player != nil {
-			v.player.SetLoop(v.loop)
+			v.player.setLoop(v.loop)
 		}
 	case c.Shortcut(0, ui.KeyEqual), c.Shortcut(ui.Cmd, ui.KeyEqual):
 		v.setZoom(v.zoom * 1.4)
@@ -717,7 +761,7 @@ func (v *viewer) keys(c *ui.Context, a *app) {
 	case c.Shortcut(0, ui.KeyUp):
 		if v.player != nil {
 			v.volume = min(1, v.volume+0.1)
-			v.player.SetVolume(v.volume)
+			v.player.setVolume(v.volume)
 			wake()
 		} else {
 			v.step(-1)
@@ -725,7 +769,7 @@ func (v *viewer) keys(c *ui.Context, a *app) {
 	case c.Shortcut(0, ui.KeyDown):
 		if v.player != nil {
 			v.volume = max(0, v.volume-0.1)
-			v.player.SetVolume(v.volume)
+			v.player.setVolume(v.volume)
 			wake()
 		} else {
 			v.step(1)

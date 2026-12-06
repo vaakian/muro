@@ -56,6 +56,10 @@ func (cm *camera) zoomAt(f, x, y float32) {
 // canvas is the state of editing the wall: what is chosen and what the
 // pointer is doing to it.
 type canvas struct {
+	// spaceDown is whether Space was down last frame, and spacePanned
+	// whether it panned since it went down: a tap plays and pauses.
+	spaceDown, spacePanned bool
+
 	sel     map[string]bool // by UID
 	drag    *moveOp
 	resize  *resizeOp
@@ -706,7 +710,10 @@ func (a *app) canvasView(c *ui.Context, k colors, b *Board) {
 		}
 		cv.marquee = nil
 	}
-	if stage.Clicked() && cv.marquee == nil && c.Modifiers()&(ui.Shift|ui.Cmd) == 0 {
+	// Space "clicks" the focused stage as it goes up: that is no click on
+	// the canvas, but a pan or a tap that plays.
+	spaceClick := cv.spaceDown || c.KeyDown(ui.KeySpace)
+	if stage.Clicked() && !spaceClick && cv.marquee == nil && c.Modifiers()&(ui.Shift|ui.Cmd) == 0 {
 		cv.sel = map[string]bool{} // a click whose press no frame saw
 	}
 	if mq := cv.marquee; mq != nil {
@@ -901,10 +908,18 @@ func (a *app) canvasItem(c *ui.Context, k colors, b *Board, p *Placement, m *Med
 
 	hovered := item.Hovered()
 	var player *ui.VideoPlayer
-	if m.Kind.moves() {
-		player = a.play.get(a, m)
+	plays := m.Kind.moves() && a.plays(p)
+	if key := "w:" + p.UID; m.Kind.moves() && (plays || a.play.has(key)) {
+		// A paused item keeps its player, which shows the frame it
+		// stopped at.
+		player = a.play.get(a, key, m)
 		if player != nil {
 			player.SetMuted(!(single && hovered))
+			if plays && !player.Playing() && !player.Ended() {
+				player.Play()
+			} else if !plays && player.Playing() {
+				player.Pause()
+			}
 		}
 	}
 	screenW := bx.W * cm.zoom
@@ -929,9 +944,8 @@ func (a *app) canvasItem(c *ui.Context, k colors, b *Board, p *Placement, m *Med
 			}
 		})
 		a.itemName(c, p, m, bx, cm, inset, radius, hovered)
-		if m.Kind == KindVideo && screenW > 90 {
-			ui.Icon(c, icPlay).Size(12/cm.zoom, 12/cm.zoom).TextColor(ui.RGBA(255, 255, 255, 0.9)).
-				Absolute().Top(inset + 8/cm.zoom).Left(inset + 8/cm.zoom).PassThrough()
+		if m.Kind.moves() {
+			a.playButton(c, b, p, bx, cm, inset, plays, hovered && cv.drag == nil && cv.marquee == nil, screenW)
 		}
 		if p.Locked && (hovered || sel) {
 			ui.Text(c, msg.ItemLocked()).FontSize(10/cm.zoom).FontWeight(600).TextColor(ui.RGB(255, 255, 255)).
@@ -1289,6 +1303,15 @@ func (a *app) itemMenu(mn *ui.Menu, b *Board, p *Placement, m *Media, list []*Me
 	if mn.Item(msg.Open()).Chosen() {
 		a.openViewer(list, indexIn(list, m.ID), false)
 	}
+	if m.Kind.moves() {
+		label := msg.Pause()
+		if !a.plays(p) {
+			label = msg.Play()
+		}
+		if mn.Item(label).Shortcut(0, ui.KeyK).Chosen() {
+			a.togglePlayback(b, a.movingItems(b))
+		}
+	}
 	mn.Separator()
 	if mn.Item(msg.BringToFront()).Shortcut(ui.Cmd, ui.KeyBracketRight).Chosen() {
 		a.layer(b, 2)
@@ -1374,7 +1397,23 @@ func (a *app) canvasKeys(c *ui.Context, b *Board, cm *camera, stage ui.Element) 
 	cv := a.cv
 	sb := cv.stageBounds
 	vh := sb.H - 56
+	// K plays and pauses the videos chosen, or all; so does a tap of Space
+	// that didn't pan.
+	spaceTap := false
+	if down := c.KeyDown(ui.KeySpace); down != cv.spaceDown {
+		if down {
+			cv.spacePanned = false
+		} else {
+			spaceTap = !cv.spacePanned
+		}
+		cv.spaceDown = down
+	}
+	if cv.pan != nil {
+		cv.spacePanned = true
+	}
 	switch {
+	case c.Shortcut(0, ui.KeyK), spaceTap && a.hasMovingChoice(b):
+		a.togglePlayback(b, a.movingItems(b))
 	case c.Shortcut(ui.Cmd, ui.KeyZ):
 		a.undo(b)
 	case c.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ), c.Shortcut(ui.Cmd, ui.KeyY):
@@ -1504,4 +1543,103 @@ func indexIn(list []*Media, id string) int {
 		}
 	}
 	return 0
+}
+
+// wallVideosChanged makes the setting of wall videos hold for every item,
+// forgetting those played or paused on their own.
+func (a *app) wallVideosChanged() {
+	for _, b := range a.store.Boards {
+		for i := range b.Items {
+			b.Items[i].Play = PlayDefault
+		}
+	}
+}
+
+// plays reports whether an item that moves plays on its wall.
+func (a *app) plays(p *Placement) bool {
+	switch p.Play {
+	case PlayOn:
+		return true
+	case PlayOff:
+		return false
+	}
+	return a.set().WallVideos
+}
+
+// togglePlayback plays the items given that move, or pauses them if any
+// plays.
+func (a *app) togglePlayback(b *Board, uids map[string]bool) {
+	var items []*Placement
+	anyPlays := false
+	for i := range b.Items {
+		p := &b.Items[i]
+		if m := a.itemMedia(p); m != nil && m.Kind.moves() && uids[p.UID] {
+			items = append(items, p)
+			anyPlays = anyPlays || a.plays(p)
+		}
+	}
+	for _, p := range items {
+		p.Play = PlayOn
+		if anyPlays {
+			p.Play = PlayOff
+		}
+	}
+	if len(items) > 0 {
+		a.store.save()
+	}
+}
+
+// hasMovingChoice reports whether a video or GIF is chosen.
+func (a *app) hasMovingChoice(b *Board) bool {
+	return len(a.cv.sel) > 0 && len(a.movingItems(b)) > 0
+}
+
+// movingItems returns the UIDs of a wall's videos and GIFs: those chosen,
+// else all.
+func (a *app) movingItems(b *Board) map[string]bool {
+	out := map[string]bool{}
+	for _, p := range b.Items {
+		if m := a.itemMedia(&p); m != nil && m.Kind.moves() && (len(a.cv.sel) == 0 || a.cv.sel[p.UID]) {
+			out[p.UID] = true
+		}
+	}
+	return out
+}
+
+// playButton is the button over a video or GIF of a wall that plays and
+// pauses it, shown while the pointer is on the item; a paused item keeps
+// a small mark in its corner.
+func (a *app) playButton(c *ui.Context, b *Board, p *Placement, bx box, cm *camera, inset float32, plays, hovered bool, screenW float32) {
+	white := ui.RGB(255, 255, 255)
+	z := cm.zoom
+	if hovered && screenW > 110 {
+		s := min(46, screenW*0.28) / z
+		picH := bx.H - 2*inset
+		if p.Frame == FramePolaroid {
+			picH = (bx.W - 2*inset) / max(a.itemMedia(p).Aspect(), 0.01)
+		}
+		ic, label := icPause, tip(msg.Pause(), "K")
+		if !plays {
+			ic, label = icPlay, tip(msg.Play(), "K")
+		}
+		// A box, not a button: it takes no focus, which would have Space
+		// press it as well as play the chosen items.
+		btn := ui.Box(c.Key("playpause")).Cursor(ui.CursorPointer).Absolute().Left(bx.W/2-s/2).Top(inset+picH/2-s/2).Size(s, s).
+			Radius(s/2).Center().Background(ui.RGBA(0, 0, 0, 0.42)).Border(1/z, ui.RGBA(255, 255, 255, 0.25)).
+			Label(label).Tooltip(label)
+		if btn.Hovered() {
+			btn.Background(ui.RGBA(0, 0, 0, 0.6))
+		}
+		btn.Transition(ui.ElementTransition{Colors: true, Enter: &ui.Motion{Opacity: 0, Scale: 0.8}, Exit: &ui.Motion{Opacity: 0, Scale: 0.8},
+			Duration: 140 * time.Millisecond})
+		btn.Children(func() { ui.Icon(c, ic).Size(s*0.42, s*0.42).TextColor(white) })
+		if btn.Clicked() {
+			a.togglePlayback(b, map[string]bool{p.UID: true})
+		}
+		return
+	}
+	if !plays && screenW > 90 {
+		ui.Icon(c, icPlay).Size(12/z, 12/z).TextColor(ui.RGBA(255, 255, 255, 0.9)).
+			Absolute().Top(inset + 8/z).Left(inset + 8/z).PassThrough()
+	}
 }

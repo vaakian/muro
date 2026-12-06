@@ -238,5 +238,14 @@
   "expandSidebar": "展开边栏",
   "collapseSidebar": "折叠边栏",
   "done": "完成",
-  "allSettings": "全部设置…"
+  "allSettings": "全部设置…",
+  "play": "播放",
+  "pause": "暂停",
+  "cmdPlayPause": "播放/暂停视频",
+  "infoRange": "动态范围",
+  "hdr": "HDR",
+  "hdrTitle": "高动态范围（HDR）",
+  "hdrOn": "查看器会以屏幕所能达到的亮度显示 HDR 照片和视频；在墙上，HDR 视频会播放经过色调映射的标准动态范围副本，保证色彩准确。",
+  "hdrOff": "HDR 需要系统媒体框架，当前构建未包含，HDR 内容将以标准动态范围显示。",
+  "optionPlayWall": "在墙上播放视频和 GIF"
 }

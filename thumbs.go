@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -400,24 +401,65 @@ func (p *Pictures) convert(m *Media) (string, error) {
 	return out, nil
 }
 
+// sdrPath is where the tone mapped copy of an HDR video goes.
+func (p *Pictures) sdrPath(m *Media) string {
+	return filepath.Join(p.dir, fmt.Sprintf("%s_%x_sdr.mp4", m.ID, m.ModTime.Unix()))
+}
+
+// toneSem lets one tone mapping run at a time: the system's encoder does
+// one quickly, and several at once only slow the wall.
+var toneSem = make(chan struct{}, 1)
+
+// toneMap writes the standard range copy of HDR video m, and calls done.
+func (p *Pictures) toneMap(m *Media, done func(error)) {
+	toneSem <- struct{}{}
+	defer func() { <-toneSem }()
+	out := p.sdrPath(m)
+	if _, err := os.Stat(out); err == nil {
+		done(nil)
+		return
+	}
+	tmp := out + ".part.mp4"
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	err := avTools.ToneMap(ctx, m.Path, tmp, 1280)
+	if err == nil {
+		err = os.Rename(tmp, out)
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+	done(err)
+}
+
 // posterMu keeps two workers from making the same poster.
 var posterMu sync.Map
 
-// poster returns a JPEG or PNG of a frame of video m: with ffmpeg, else
-// Quick Look on macOS.
+// poster returns a JPEG or PNG of a frame of video m: with the system,
+// which tone maps HDR, else ffmpeg, else Quick Look on macOS.
 func (p *Pictures) poster(m *Media) ([]byte, error) {
-	out := filepath.Join(p.dir, fmt.Sprintf("%s_%x_poster.jpg", m.ID, m.ModTime.Unix()))
+	out := filepath.Join(p.dir, fmt.Sprintf("%s_%x_frame.jpg", m.ID, m.ModTime.Unix()))
 	mu, _ := posterMu.LoadOrStore(m.ID, &sync.Mutex{})
 	mu.(*sync.Mutex).Lock()
 	defer mu.(*sync.Mutex).Unlock()
 	if data, err := os.ReadFile(out); err == nil && len(data) > 0 {
 		return data, nil
 	}
-	if ff := findTool("ffmpeg"); ff != "" {
-		at := "0"
-		if m.Duration > 3*time.Second {
-			at = fmt.Sprintf("%.2f", min(m.Duration.Seconds()/4, 8))
+	var at time.Duration
+	if m.Duration > 3*time.Second {
+		at = min(m.Duration/4, 8*time.Second)
+	}
+	if t := avTools; t != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		data, err := t.Poster(ctx, m.Path, at, 1024)
+		cancel()
+		if err == nil && len(data) > 0 {
+			_ = os.WriteFile(out, data, 0o644)
+			return data, nil
 		}
+	}
+	if ff := findTool("ffmpeg"); ff != "" {
+		at := fmt.Sprintf("%.2f", at.Seconds())
 		cmd := exec.Command(ff, "-loglevel", "error", "-y", "-ss", at, "-i", m.Path,
 			"-frames:v", "1", "-vf", "scale='min(1024,iw)':-2", "-q:v", "4", out)
 		if err := cmd.Run(); err == nil {

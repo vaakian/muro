@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.3.0
+
+Play and pause, and HDR.
+
+- **Play and pause videos on walls**: hover over a video or GIF for a play/pause button, press K, or tap Space with videos selected (K with nothing selected toggles every video on the wall). The selection bar and the context menu have Play/Pause too, and each item remembers its state. Settings → Walls chooses whether walls play videos by default.
+- **HDR in the viewer**: HDR videos (iPhone HLG, HDR10/PQ, Dolby Vision) play with the system's player and HDR photos (gain-map HEIC/JPEG, PQ/HLG AVIF) show with the system's image view, both as bright as an EDR screen allows, marked with an HDR badge.
+- **HDR on walls**: native UI draws in standard range, where HDR looked dim and flat. Walls now play a copy that macOS tone maps to standard range, made once in the background and cached.
+- Video posters come from AVFoundation, tone mapped and without FFmpeg; FFmpeg remains the fallback.
+- A Swift native module (`modules/av`) does the above through AVFoundation, AVKit and ImageIO.
+- Fixed: pressing Space on the wall no longer clears the selection.
+
 ## v0.2.0
 
 The wall becomes a free canvas.

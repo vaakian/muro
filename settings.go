@@ -300,10 +300,13 @@ func (a *app) prefsWalls(c *ui.Context, k colors) {
 		}{
 			{msg.OptionSnap(), &s.Snap},
 			{msg.OptionGrid(), &s.Grid},
-			{msg.OptionPlayVideos(), &s.AutoPlay},
+			{msg.OptionPlayWall(), &s.WallVideos},
 		} {
 			prefRow(c, k, t.label, func() {
 				if ui.Switch(c.Key("prefs-"+t.label), t.v).Label(t.label).Changed() {
+					if t.v == &s.WallVideos {
+						a.wallVideosChanged()
+					}
 					changed = true
 				}
 			})
@@ -381,6 +384,13 @@ func (a *app) prefsLibrary(c *ui.Context, k colors) {
 				a.clearCache()
 			}
 		})
+	})
+	prefSection(c, k, msg.HdrTitle(), "", func() {
+		text := msg.HdrOn()
+		if avTools == nil {
+			text = msg.HdrOff()
+		}
+		ui.Text(c, text).FontSize(12).TextColor(k.muted).Wrap()
 	})
 	prefSection(c, k, msg.VideoTools(), "", func() {
 		on := findTool("ffmpeg") != ""

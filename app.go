@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	msg "github.com/vaakian/muro/locales"
+	"github.com/vaakian/muro/modules/av"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -88,6 +89,13 @@ type app struct {
 	setLocale func(tag string)
 	// cacheSize is the size of the thumbnail cache, -1 while unknown.
 	cacheSize int64
+	// The system's views of HDR video and photos, made once, and what is
+	// known of photos' HDR.
+	hdrPlayer    av.Player
+	hdrPlayerErr error
+	hdrPhoto     av.Photo
+	hdrPhotoErr  error
+	hdrPhotos    map[string]int8
 	// version is the app's version, for About.
 	version  string
 	sortOpen bool
@@ -112,6 +120,7 @@ func newApp(store *Store, lib *Library, pics *Pictures) *app {
 		shuffle:   rand.Uint64(),
 		palette:   command.State{Label: msg.Commands(), Placeholder: msg.CommandsPlaceholder()},
 		cacheSize: -1,
+		hdrPhotos: map[string]int8{},
 		version:   "dev",
 	}
 }

@@ -13,6 +13,8 @@ go run . /path/to/folder            # run the app, adding a folder
 go tool mygo build -platform darwin/universal   # build/darwin-universal/Muro.app + .dmg
 go tool mygo generate               # regenerate locales/catalog_gen.go after editing locales/*.json
 go tool mygo i18n check             # validate the catalogs
+go tool mygo native check modules/av                  # generate, build and vet the Swift module
+go tool mygo native build -target host ./modules/av   # build it for go run / go build -tags e2e
 ```
 
 The MyGo CLI is pinned as a Go tool in `go.mod`. Read the pinned source before using an API: `go list -m -f '{{.Dir}}' github.com/egoist/mygo`, then `ui/api_gen.go` (documented element API) and `ui/doc.go`. The repo ships MyGo agent skills in `.agents/skills/` (`mygo-maintenance`); follow them.
@@ -29,6 +31,9 @@ The UI is immediate mode: `app.view(c)` rebuilds the whole window every frame fr
 - **Drawer** (`drawer.go`): a virtualized masonry of `a.items` (library source + query + sort, see `refreshItems`). It drags `*dragMedia` onto the canvas, where `ui.Drop[*dragMedia]` places them.
 - **Viewer** (`viewer.go`): full-screen overlay over a `[]*Media` list.
 - **Settings and rail** (`settings.go`): the Settings sheet (`a.prefs`, `a.prefsTab`; ⌘,) and the sidebar folded to a rail (`Settings.Sidebar` false). Language changes go through `a.chooseLocale`, which calls `mygo.App.SetLocale` (nil in tests).
+- **Native module** (`modules/av`, `hdr.go`): Swift (AVFoundation, AVKit, ImageIO) behind Go interfaces. `av.go` is the contract; `av_native.go` and `Av.mygo.swift` are generated (commit them, never edit). `avTools` is nil when the library isn't built, as in tests and CI's `go test`: every caller falls back (FFmpeg posters, standard-range playback). The viewer plays through `vplayer`: `uiPlayer` (native UI's) or `hdrPlayer` (the system's AVPlayerLayer view, for `Media.HDR`); HDR photos show in `av.Photo`. Walls play a tone mapped copy of HDR videos (`Pictures.toneMap`, `sdrPath`). Universal builds of Swift need Xcode, not just the Command Line Tools; build `-platform darwin/arm64` locally.
+- **Playback** (`canvas.go`): `Placement.Play` is `PlayDefault` (follow `Settings.WallVideos`), `PlayOn` or `PlayOff`; `a.plays(p)` decides. Wall players are pooled per placement (`"w:"+UID`), so the same media can play and pause apart.
+- **HDR detection** (`probe.go`): the `colr` box of the video sample entry (transfer 16 PQ, 18 HLG) or Dolby Vision boxes; 10-bit HEVC/AV1 without `colr` asks AVFoundation, else ffprobe. Bump `probeVersion` when probing learns more, so indexed files are probed again.
 - **Strings** (`locales/`): every user-visible string is a message in `locales/en.json` (the source) and `locales/zh-Hans.json`, in ICU MessageFormat (`{count, plural, one {# item} other {# items}}`; English needs a `one` case). Call the generated functions, imported as `msg "github.com/vaakian/muro/locales"`: `msg.WallItems(n)`. Never concatenate or `Sprintf` sentences; add a message with placeholders. Names of enums come from `name()` methods (`Frame`, `NameMode`, `Sort`, `Order`, `Appearance`), and lists that loop over them (`frames`, `nameModes`, ...) keep menus in order. Tooltips with keys use `tip(label, keys)`. Dates go through `i18n.FormatDate`.
 
 ## Rules that bit us
@@ -37,6 +42,8 @@ The UI is immediate mode: `app.view(c)` rebuilds the whole window every frame fr
 - **Fast clicks**: a press and release can land in one frame, so `Pressed()` is never seen. Selection also reacts to `Clicked()`; `canvas.lastPress` stops it from applying twice.
 - **No motion after direct manipulation**: items and overlays animate position and size only while `cv.animating()`. Call `a.animate()` before discrete edits (arrange, undo/redo, menu edits). Never animate after a pointer drag, and don't lift, scale or raise items while dragging: it makes them jitter on release.
 - **Transitions**: an `ElementTransition` that names none of `Position`, `Size`, `Colors` and `Shadows` animates all of them. A transition meant for an enter/exit motion or a color fade must name `Colors: true`, or the element trails the pointer during drags.
+- **Space and focus**: a focused element is pressed by Space as it goes up. Controls on the wall that Space shouldn't press (the play button) are plain boxes with `Clicked`, not buttons, and the stage ignores the "click" Space gives it (`spaceClick`).
+- **Native views**: `ui.NativeView` shows an NSView under native UI; automation screenshots draw a placeholder there. Check native views with `screencapture -l <window id>`.
 - **Undo**: call `a.checkpoint(b)` once before every change to `b.Items`. Direct-manipulation ops checkpoint when they start.
 - **Focus**: the canvas stage is focusable, and a focused element takes Return. Check keys with both `c.Shortcut` and `stage.Shortcut` where that matters (see `canvasKeys`). Wall keys are ignored while `c.FocusTakesText()`.
 - **Keys and identity**: give stateful elements stable keys (`c.Key(...)`). Items are keyed by `Placement.UID`, not `MediaID`, because the same media can appear twice.

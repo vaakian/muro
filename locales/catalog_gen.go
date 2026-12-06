@@ -2425,3 +2425,93 @@ func AllSettings() string { return In(i18n.Locale()).AllSettings() }
 func (msgs Messages) AllSettings() string {
 	return Catalog.Format(msgs.locale, "allSettings", nil)
 }
+
+// Play says "Play"
+// in the language the app shows.
+func Play() string { return In(i18n.Locale()).Play() }
+
+// Play says "Play"
+// in the language of msgs.
+func (msgs Messages) Play() string {
+	return Catalog.Format(msgs.locale, "play", nil)
+}
+
+// Pause says "Pause"
+// in the language the app shows.
+func Pause() string { return In(i18n.Locale()).Pause() }
+
+// Pause says "Pause"
+// in the language of msgs.
+func (msgs Messages) Pause() string {
+	return Catalog.Format(msgs.locale, "pause", nil)
+}
+
+// CmdPlayPause says "Play or Pause Videos"
+// in the language the app shows.
+func CmdPlayPause() string { return In(i18n.Locale()).CmdPlayPause() }
+
+// CmdPlayPause says "Play or Pause Videos"
+// in the language of msgs.
+func (msgs Messages) CmdPlayPause() string {
+	return Catalog.Format(msgs.locale, "cmdPlayPause", nil)
+}
+
+// InfoRange says "Dynamic range"
+// in the language the app shows.
+func InfoRange() string { return In(i18n.Locale()).InfoRange() }
+
+// InfoRange says "Dynamic range"
+// in the language of msgs.
+func (msgs Messages) InfoRange() string {
+	return Catalog.Format(msgs.locale, "infoRange", nil)
+}
+
+// Hdr says "HDR"
+// in the language the app shows.
+func Hdr() string { return In(i18n.Locale()).Hdr() }
+
+// Hdr says "HDR"
+// in the language of msgs.
+func (msgs Messages) Hdr() string {
+	return Catalog.Format(msgs.locale, "hdr", nil)
+}
+
+// HdrTitle says "High dynamic range"
+// in the language the app shows.
+func HdrTitle() string { return In(i18n.Locale()).HdrTitle() }
+
+// HdrTitle says "High dynamic range"
+// in the language of msgs.
+func (msgs Messages) HdrTitle() string {
+	return Catalog.Format(msgs.locale, "hdrTitle", nil)
+}
+
+// HdrOn says "The viewer shows HDR photos and videos as bright as your screen allows. On walls, HDR videos play from a copy tone ma…"
+// in the language the app shows.
+func HdrOn() string { return In(i18n.Locale()).HdrOn() }
+
+// HdrOn says "The viewer shows HDR photos and videos as bright as your screen allows. On walls, HDR videos play from a copy tone ma…"
+// in the language of msgs.
+func (msgs Messages) HdrOn() string {
+	return Catalog.Format(msgs.locale, "hdrOn", nil)
+}
+
+// HdrOff says "HDR needs the system's media frameworks, which this build of Muro doesn't include. HDR shows in standard range."
+// in the language the app shows.
+func HdrOff() string { return In(i18n.Locale()).HdrOff() }
+
+// HdrOff says "HDR needs the system's media frameworks, which this build of Muro doesn't include. HDR shows in standard range."
+// in the language of msgs.
+func (msgs Messages) HdrOff() string {
+	return Catalog.Format(msgs.locale, "hdrOff", nil)
+}
+
+// OptionPlayWall says "Play videos and GIFs on walls"
+// in the language the app shows.
+func OptionPlayWall() string { return In(i18n.Locale()).OptionPlayWall() }
+
+// OptionPlayWall says "Play videos and GIFs on walls"
+// in the language of msgs.
+func (msgs Messages) OptionPlayWall() string {
+	return Catalog.Format(msgs.locale, "optionPlayWall", nil)
+}

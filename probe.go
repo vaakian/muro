@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -110,15 +111,36 @@ func tiffOrientation(t []byte) int {
 type videoInfo struct {
 	W, H     int
 	Duration time.Duration
+	// HDR says its frames have a high dynamic range: PQ, HLG or Dolby
+	// Vision.
+	HDR bool
+	// unsure says the boxes don't tell HDR for sure.
+	unsure bool
 }
 
 // probeVideo reads a video's size and length: from the boxes of an MP4 or
 // a QuickTime movie, else with ffprobe where it is installed.
 func probeVideo(path string) (videoInfo, error) {
 	if vi, err := probeMP4(path); err == nil && vi.W > 0 {
+		if vi.unsure {
+			vi.HDR = videoIsHDR(path)
+		}
 		return vi, nil
 	}
 	return probeFFprobe(path)
+}
+
+// videoIsHDR asks the system, else ffprobe, whether a video is of HDR.
+func videoIsHDR(path string) bool {
+	if t := avTools; t != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if hdr, err := t.VideoIsHDR(ctx, path); err == nil {
+			return hdr
+		}
+	}
+	vi, err := probeFFprobe(path)
+	return err == nil && vi.HDR
 }
 
 var errNotMP4 = errors.New("not an MP4")
@@ -237,7 +259,7 @@ func parseMoov(b []byte, vi *videoInfo) {
 				return
 			}
 			var w, h int
-			var rotated, video bool
+			var rotated, video, hdr, unsure bool
 			boxes(body, func(typ string, body []byte) {
 				switch typ {
 				case "tkhd":
@@ -253,8 +275,15 @@ func parseMoov(b []byte, vi *videoInfo) {
 					h = int(binary.BigEndian.Uint32(m[40:]) >> 16)
 				case "mdia":
 					boxes(body, func(typ string, body []byte) {
-						if typ == "hdlr" && len(body) >= 12 && string(body[8:12]) == "vide" {
-							video = true
+						switch typ {
+						case "hdlr":
+							if len(body) >= 12 && string(body[8:12]) == "vide" {
+								video = true
+							}
+						case "minf":
+							h, sure := sampleEntryColors(body)
+							hdr = hdr || h
+							unsure = unsure || !sure
 						}
 					})
 				}
@@ -264,9 +293,73 @@ func parseMoov(b []byte, vi *videoInfo) {
 					w, h = h, w
 				}
 				vi.W, vi.H = w, h
+				vi.HDR, vi.unsure = hdr, unsure && !hdr
 			}
 		}
 	})
+}
+
+// sampleEntryHDR reports whether the video sample entry in a track's minf
+// box is of HDR: a Dolby Vision entry or configuration, or colors with
+// the PQ or HLG transfer.
+func sampleEntryHDR(minf []byte) bool {
+	hdr, _ := sampleEntryColors(minf)
+	return hdr
+}
+
+// sampleEntryColors reports whether the video sample entry in a track's
+// minf box is of HDR, and whether that is sure: a 10-bit HEVC or AV1
+// stream without a colr box says its transfer in its own headers only.
+func sampleEntryColors(minf []byte) (hdr, sure bool) {
+	sure = true
+	boxes(minf, func(typ string, body []byte) {
+		if typ != "stbl" {
+			return
+		}
+		boxes(body, func(typ string, body []byte) {
+			// stsd: a version, flags and a count, then the entries.
+			if typ != "stsd" || len(body) < 8 {
+				return
+			}
+			boxes(body[8:], func(entry string, body []byte) {
+				switch entry {
+				case "dvh1", "dvhe", "dva1", "dvav":
+					hdr = true
+					return
+				}
+				// A visual sample entry's fields take 78 bytes; its boxes
+				// follow.
+				if len(body) < 78 {
+					return
+				}
+				colr, deep := false, false
+				boxes(body[78:], func(typ string, body []byte) {
+					switch typ {
+					case "hvcC":
+						// general_profile_idc: 2 is Main 10.
+						deep = len(body) > 1 && body[1]&0x1f == 2
+					case "av1C":
+						// high_bitdepth.
+						deep = len(body) > 2 && body[2]&0x40 != 0
+					case "dvcC", "dvvC", "dvwC":
+						hdr = true
+					case "colr":
+						colr = true
+						if len(body) >= 10 && (string(body[:4]) == "nclx" || string(body[:4]) == "nclc") {
+							switch binary.BigEndian.Uint16(body[6:8]) {
+							case 16, 18: // SMPTE ST 2084 (PQ), ARIB STD-B67 (HLG)
+								hdr = true
+							}
+						}
+					}
+				})
+				if !colr && !hdr && deep {
+					sure = false
+				}
+			})
+		})
+	})
+	return hdr, sure
 }
 
 // probeFFprobe asks ffprobe, when installed, for what other containers
@@ -277,7 +370,7 @@ func probeFFprobe(path string) (videoInfo, error) {
 		return videoInfo{}, errors.New("ffprobe not found")
 	}
 	out, err := exec.Command(bin, "-v", "error", "-select_streams", "v:0",
-		"-show_entries", "stream=width,height:stream_side_data=rotation:format=duration",
+		"-show_entries", "stream=width,height,color_transfer:stream_side_data=rotation:format=duration",
 		"-of", "json", path).Output()
 	if err != nil {
 		return videoInfo{}, err
@@ -285,6 +378,7 @@ func probeFFprobe(path string) (videoInfo, error) {
 	var r struct {
 		Streams []struct {
 			Width, Height int
+			Transfer      string `json:"color_transfer"`
 			SideData      []struct {
 				Rotation float64 `json:"rotation"`
 			} `json:"side_data_list"`
@@ -300,6 +394,7 @@ func probeFFprobe(path string) (videoInfo, error) {
 	if len(r.Streams) > 0 {
 		s := r.Streams[0]
 		vi.W, vi.H = s.Width, s.Height
+		vi.HDR = s.Transfer == "smpte2084" || s.Transfer == "arib-std-b67"
 		for _, sd := range s.SideData {
 			if int(sd.Rotation)%180 != 0 {
 				vi.W, vi.H = vi.H, vi.W

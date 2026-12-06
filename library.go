@@ -208,7 +208,8 @@ func probe(path, root string, known map[string]*Media) *Media {
 		return nil
 	}
 	id := mediaID(path)
-	if k := known[id]; k != nil && k.Size == fi.Size() && k.ModTime.Equal(fi.ModTime()) && (k.W > 0 || k.Kind == KindVideo) {
+	if k := known[id]; k != nil && k.Size == fi.Size() && k.ModTime.Equal(fi.ModTime()) && (k.W > 0 || k.Kind == KindVideo) &&
+		(k.Kind != KindVideo || k.Probed >= probeVersion) {
 		m := *k
 		m.Root = root
 		return &m
@@ -221,6 +222,7 @@ func probe(path, root string, known map[string]*Media) *Media {
 		Size:    fi.Size(),
 		ModTime: fi.ModTime(),
 		Root:    root,
+		Probed:  probeVersion,
 	}
 	switch kind {
 	case KindImage, KindAnimated:
@@ -231,7 +233,7 @@ func probe(path, root string, known map[string]*Media) *Media {
 		}
 	case KindVideo:
 		if vi, err := probeVideo(path); err == nil {
-			m.W, m.H, m.Duration = vi.W, vi.H, vi.Duration
+			m.W, m.H, m.Duration, m.HDR = vi.W, vi.H, vi.Duration, vi.HDR
 		}
 	}
 	return m

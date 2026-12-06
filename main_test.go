@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
@@ -513,5 +515,112 @@ func TestChinese(t *testing.T) {
 	// A language the app isn't written in falls back to English.
 	if got := msg.In("fr").SourceAll(); got != "All Media" {
 		t.Errorf("fr: %q", got)
+	}
+}
+
+// HDR videos are told by their sample entries' colors.
+func TestProbeHDR(t *testing.T) {
+	colr := func(transfer uint16) []byte {
+		b := []byte("nclx\x00\x09\x00\x00\x00\x09\x00")
+		binary.BigEndian.PutUint16(b[6:], transfer)
+		return mp4Box("colr", b)
+	}
+	entry := func(children ...[]byte) []byte {
+		return mp4Box("hvc1", append(make([]byte, 78), bytes.Join(children, nil)...))
+	}
+	minf := func(e []byte) []byte {
+		stsd := mp4Box("stsd", append([]byte{0, 0, 0, 0, 0, 0, 0, 1}, e...))
+		return mp4Box("stbl", stsd)
+	}
+	for _, c := range []struct {
+		name string
+		minf []byte
+		want bool
+	}{
+		{"PQ", minf(entry(colr(16))), true},
+		{"HLG", minf(entry(colr(18))), true},
+		{"BT.709", minf(entry(colr(1))), false},
+		{"none", minf(entry()), false},
+		{"Dolby Vision", minf(entry(mp4Box("dvcC", make([]byte, 24)))), true},
+	} {
+		if got := sampleEntryHDR(c.minf); got != c.want {
+			t.Errorf("%s: HDR %v", c.name, got)
+		}
+	}
+}
+
+// mp4Box makes an MP4 box.
+func mp4Box(typ string, body []byte) []byte {
+	b := make([]byte, 8, 8+len(body))
+	binary.BigEndian.PutUint32(b, uint32(8+len(body)))
+	copy(b[4:], typ)
+	return append(b, body...)
+}
+
+// The generated HDR clips probe as HDR, when they are there.
+func TestProbeHDRFiles(t *testing.T) {
+	for name, want := range map[string]bool{"hdr_pq.mp4": true, "hdr_hlg.mov": true, "sdr_ref.mp4": false} {
+		if findTool("ffprobe") == "" {
+			t.Skip("no ffprobe")
+		}
+		vi, err := probeVideo(filepath.Join("/tmp/muro-demo/hdr", name))
+		if err != nil {
+			t.Skip("no clips")
+		}
+		if vi.HDR != want {
+			t.Errorf("%s: HDR %v", name, vi.HDR)
+		}
+	}
+}
+
+// Videos on a wall play and pause: with the button over them, K, a tap
+// of Space, and the setting that says what they do by default.
+func TestWallPlayback(t *testing.T) {
+	a, found := newTestApp(t)
+	v := *found[0]
+	v.ID, v.Name, v.Kind, v.Path = "vid", "clip.mp4", KindVideo, filepath.Join(filepath.Dir(v.Path), "clip.mp4")
+	a.lib.merge(filepath.Dir(v.Path), append(found, &v))
+	a.store.Settings.Drawer = false
+	tt := ui.NewTester(a.view, 1400, 900)
+	tt.Frame()
+	b := a.board()
+	a.place(b, []string{"vid"}, ui.Point{})
+	a.cv.sel = map[string]bool{}
+	tt.Advance(time.Second)
+	tt.Frame()
+	p := &b.Items[0]
+	if !a.plays(p) {
+		t.Fatal("a video doesn't play by default")
+	}
+	// The button over the video, while the pointer is on it.
+	cm, sb := a.cams[b.ID], a.cv.stageBounds
+	bx := p.box(a.itemMedia(p))
+	x, y := sb.X+(bx.X+bx.W/2)*cm.zoom+cm.tx, sb.Y+(bx.Y+bx.H/2)*cm.zoom+cm.ty
+	tt.Move(x, y)
+	tt.Frame()
+	if err := tt.Click("Pause (K)"); err != nil {
+		t.Fatalf("%v; texts %q", err, tt.Texts())
+	}
+	if a.plays(p) || p.Play != PlayOff {
+		t.Fatalf("not paused: %d", p.Play)
+	}
+	tt.Key(0, ui.KeyK)
+	if !a.plays(p) {
+		t.Fatal("K didn't play it")
+	}
+	// A tap of Space plays and pauses what is chosen.
+	a.cv.sel = map[string]bool{p.UID: true}
+	tt.KeyDown(ui.KeySpace)
+	tt.Frame()
+	tt.KeyUp(ui.KeySpace)
+	tt.Frame()
+	if a.plays(p) {
+		t.Fatalf("Space didn't pause it; sel %v down %v panned %v", a.cv.sel, a.cv.spaceDown, a.cv.spacePanned)
+	}
+	// The setting holds for every item again once changed.
+	a.store.Settings.WallVideos = false
+	a.wallVideosChanged()
+	if a.plays(p) || p.Play != PlayDefault {
+		t.Fatalf("setting: play %d", p.Play)
 	}
 }

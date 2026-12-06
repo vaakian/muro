@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/ui"
 	msg "github.com/vaakian/muro/locales"
+	"github.com/vaakian/muro/modules/av"
 )
 
 func main() {
@@ -40,6 +41,11 @@ func main() {
 	}
 
 	app.WhenReady(func() {
+		if t, err := av.NewTools(); err == nil {
+			avTools = t
+		} else {
+			log.Printf("HDR and system posters are off: %v", err)
+		}
 		a.lang = app.ChosenLocale()
 		if v := app.Version(); v != "" {
 			a.version = v

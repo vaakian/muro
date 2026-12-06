@@ -473,7 +473,13 @@ func (a *app) settingsButton(c *ui.Context, k colors) {
 				})
 			})
 			toggle(msg.OptionSnap(), &s.Snap)
-			toggle(msg.OptionPlayVideos(), &s.AutoPlay)
+			ui.Row(c).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, msg.OptionPlayWall()).FontSize(12).Grow(1)
+				if ui.Switch(c.Key("wall-videos"), &s.WallVideos).Label(msg.OptionPlayWall()).Changed() {
+					a.wallVideosChanged()
+					changed = true
+				}
+			})
 			toggle(msg.OptionKenBurns(), &s.KenBurns)
 			ui.Column(c).Gap(4).Children(func() {
 				ui.Row(c).Children(func() {
@@ -525,6 +531,7 @@ func (a *app) commands() []command.Item {
 		{ID: "theme", Title: msg.CmdToggleTheme(), Keywords: "appearance theme"},
 		{ID: "fullscreen", Title: msg.CmdToggleFullScreen(), Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Ctrl, Key: ui.KeyF}},
 		{ID: "rescan", Title: msg.RescanLibrary(), Keywords: "refresh reload"},
+		{ID: "play-pause", Title: msg.CmdPlayPause(), Keywords: "video gif play pause stop", Shortcut: command.Shortcut{Key: ui.KeyK}},
 		{ID: "settings", Title: msg.SettingsTitle(), Keywords: "preferences options language appearance", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyComma}},
 	}
 	for _, g := range toolGroups {
@@ -598,6 +605,8 @@ func (a *app) run(id string) {
 		}
 	case "settings":
 		a.prefs = true
+	case "play-pause":
+		a.togglePlayback(b, a.movingItems(b))
 	case "fullscreen":
 		a.win.ToggleFullScreen()
 	case "rescan":

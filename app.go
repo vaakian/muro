@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	msg "github.com/vaakian/muro/locales"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -76,6 +77,19 @@ type app struct {
 
 	palette  command.State
 	settings bool
+	// prefs is whether the Settings sheet is open, and prefsTab its page.
+	prefs    bool
+	prefsTab int
+	// sysDark is whether the system looks dark, as of the last frame.
+	sysDark bool
+	// lang is the language chosen in Settings, "" for the system's, and
+	// setLocale shows another; nil in tests.
+	lang      string
+	setLocale func(tag string)
+	// cacheSize is the size of the thumbnail cache, -1 while unknown.
+	cacheSize int64
+	// version is the app's version, for About.
+	version  string
 	sortOpen bool
 	search   ui.Handle
 
@@ -96,7 +110,9 @@ func newApp(store *Store, lib *Library, pics *Pictures) *app {
 		cams:      map[string]*camera{},
 		cv:        newCanvas(),
 		shuffle:   rand.Uint64(),
-		palette:   command.State{Label: "Commands", Placeholder: "Type a command or search…"},
+		palette:   command.State{Label: msg.Commands(), Placeholder: msg.CommandsPlaceholder()},
+		cacheSize: -1,
+		version:   "dev",
 	}
 }
 
@@ -108,7 +124,7 @@ func (a *app) board() *Board {
 		return b
 	}
 	if len(a.store.Boards) == 0 {
-		a.store.Boards = append(a.store.Boards, &Board{ID: fmt.Sprintf("b%x", time.Now().UnixNano()), Name: "My Wall", Created: time.Now(), Layout: LayoutCanvas})
+		a.store.Boards = append(a.store.Boards, &Board{ID: fmt.Sprintf("b%x", time.Now().UnixNano()), Name: msg.WallDefaultName(), Created: time.Now(), Layout: LayoutCanvas})
 	}
 	b := a.store.Boards[0]
 	a.store.Settings.LastBoard = b.ID
@@ -234,15 +250,15 @@ func (a *app) goTo(s source) {
 func (a *app) title() (string, *ui.SVG) {
 	switch a.src.kind {
 	case srcPhotos:
-		return "Photos", icImage
+		return msg.SourcePhotos(), icImage
 	case srcVideos:
-		return "Videos", icFilm
+		return msg.SourceVideos(), icFilm
 	case srcFavorites:
-		return "Favorites", icHeart
+		return msg.SourceFavorites(), icHeart
 	case srcFolder:
 		return filepath.Base(a.src.key), icFolder
 	}
-	return "All Media", icAll
+	return msg.SourceAll(), icAll
 }
 
 // counts of the library's sidebar entries.
@@ -377,9 +393,9 @@ func (a *app) chooseFolders() {
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:      a.win,
-			Title:       "Add to Muro",
-			ButtonLabel: "Add",
-			Message:     "Choose folders or files of photos and videos",
+			Title:       msg.DialogAddTitle(),
+			ButtonLabel: msg.DialogAddButton(),
+			Message:     msg.DialogAddMessage(),
 			Directory:   true,
 			Multiple:    true,
 		})
@@ -394,10 +410,10 @@ func (a *app) chooseFiles() {
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:      a.win,
-			Title:       "Add Photos & Videos",
-			ButtonLabel: "Add",
+			Title:       msg.DialogFilesTitle(),
+			ButtonLabel: msg.DialogAddButton(),
 			Multiple:    true,
-			Filters: []mygo.FileFilter{{Name: "Photos & Videos", Extensions: []string{
+			Filters: []mygo.FileFilter{{Name: msg.DialogFilesFilter(), Extensions: []string{
 				"jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "tif", "tiff", "avif",
 				"mp4", "m4v", "mov", "webm", "mkv", "avi", "3gp", "ts", "m2ts", "mts",
 			}}},
@@ -438,7 +454,7 @@ func (a *app) toggleFavorite(ids ...string) {
 // newBoard makes a wall and shows it.
 func (a *app) newBoard(name string) *Board {
 	if name == "" {
-		name = fmt.Sprintf("Wall %d", len(a.store.Boards)+1)
+		name = msg.WallNumbered(len(a.store.Boards) + 1)
 	}
 	b := &Board{ID: fmt.Sprintf("b%x", time.Now().UnixNano()), Name: name, Created: time.Now(), Layout: LayoutCanvas}
 	a.store.Boards = append(a.store.Boards, b)
@@ -529,13 +545,6 @@ func clock(d time.Duration) string {
 
 func sortBy[T any](s []T, less func(a, b T) bool) {
 	sort.Slice(s, func(i, j int) bool { return less(s[i], s[j]) })
-}
-
-func plural(n int, one, many string) string {
-	if n == 1 {
-		return fmt.Sprintf("%d %s", n, one)
-	}
-	return fmt.Sprintf("%d %s", n, many)
 }
 
 // fullScreen tells whether the window is in full screen; false without a

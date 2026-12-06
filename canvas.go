@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	msg "github.com/vaakian/muro/locales"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -291,7 +292,7 @@ func (a *app) place(b *Board, ids []string, at ui.Point) {
 	var ps []Placement
 	for i, id := range ids {
 		m := a.lib.get(id)
-		p := Placement{UID: newUID(), MediaID: id, W: 300, Z: z + i + 1}
+		p := Placement{UID: newUID(), MediaID: id, W: 300, Z: z + i + 1, Frame: a.set().Frame}
 		if m != nil && m.Kind == KindVideo {
 			p.W = 400
 		}
@@ -625,8 +626,11 @@ func (a *app) canvasView(c *ui.Context, k colors, b *Board) {
 	cv.ptr, cv.ptrIn = ui.Point{X: x, Y: y}, in
 	world := cm.toWorld(x, y)
 
-	dot := k.text.Alpha(0.085)
+	dot, grid := k.text.Alpha(0.085), a.set().Grid
 	stage.Draw(func(p *ui.Painter, r ui.Rect) {
+		if !grid {
+			return
+		}
 		step := 40 * cm.zoom
 		for step < 16 {
 			step *= 2
@@ -814,8 +818,8 @@ func (a *app) canvasView(c *ui.Context, k colors, b *Board) {
 				ui.Box(c).Size(76, 76).Radius(22).Center().Background(k.accentSoft).Children(func() {
 					ui.Icon(c, icCanvas).Size(36, 36).TextColor(k.accent)
 				})
-				ui.Text(c, "A blank wall").FontSize(21).FontWeight(650).MarginTop(4)
-				ui.Text(c, "Drag photos and videos here from the library, or drop files from Finder.\nMove, resize, rotate and layer them freely.").
+				ui.Text(c, msg.WallEmptyTitle()).FontSize(21).FontWeight(650).MarginTop(4)
+				ui.Text(c, msg.WallEmptyHint()).
 					TextColor(k.muted).TextAlign(ui.Center).LineHeight(1.55)
 			})
 		}
@@ -860,7 +864,10 @@ func (a *app) canvasItem(c *ui.Context, k colors, b *Board, p *Placement, m *Med
 		item.Cursor(ui.CursorGrabbing)
 	}
 	glide := cv.animating() && !held
-	item.Transition(ui.ElementTransition{Position: glide, Size: glide, Animation: &ui.Smooth,
+	// Naming Colors alone keeps the item's place and size unanimated: a
+	// transition naming none of Position, Size, Colors and Shadows animates
+	// them all, which would trail the pointer.
+	item.Transition(ui.ElementTransition{Position: glide, Size: glide, Colors: !glide, Animation: &ui.Smooth,
 		Enter: &ui.Motion{Opacity: 0, Scale: 0.85}, Exit: &ui.Motion{Opacity: 0, Scale: 0.85}})
 
 	// The frame.
@@ -875,6 +882,10 @@ func (a *app) canvasItem(c *ui.Context, k colors, b *Board, p *Placement, m *Med
 		item.Background(ui.Hex("#fbfaf7")).Radius(bx.W * 0.008)
 	case FrameFloat:
 		radius = bx.W * 0.02
+	}
+	if p.Frame != FramePolaroid {
+		// The shadow follows the frame's shape: round for a circle.
+		item.Radius(radius)
 	}
 	{
 		sa, sb := float32(0.25), float32(14)
@@ -910,7 +921,7 @@ func (a *app) canvasItem(c *ui.Context, k colors, b *Board, p *Placement, m *Med
 		pic.Children(func() {
 			if player == nil || !player.Ready() {
 				if bmp := a.pics.get(m, sizeFor(screenW*2)); bmp != nil {
-					ui.Image(c, bmp).Fill().Fit(ui.Cover).Transition(ui.ElementTransition{Match: picMatch{m.ID}})
+					ui.Image(c, bmp).Fill().Fit(ui.Cover).Transition(ui.ElementTransition{Colors: true, Match: picMatch{m.ID}})
 				}
 			}
 			if player != nil {
@@ -923,7 +934,7 @@ func (a *app) canvasItem(c *ui.Context, k colors, b *Board, p *Placement, m *Med
 				Absolute().Top(inset + 8/cm.zoom).Left(inset + 8/cm.zoom).PassThrough()
 		}
 		if p.Locked && (hovered || sel) {
-			ui.Text(c, "Locked").FontSize(10/cm.zoom).FontWeight(600).TextColor(ui.RGB(255, 255, 255)).
+			ui.Text(c, msg.ItemLocked()).FontSize(10/cm.zoom).FontWeight(600).TextColor(ui.RGB(255, 255, 255)).
 				Absolute().Top(6/cm.zoom).Right(6/cm.zoom).Padding(2/cm.zoom, 6/cm.zoom).Radius(4 / cm.zoom).
 				Background(ui.RGBA(0, 0, 0, 0.55)).PassThrough()
 		}
@@ -1044,7 +1055,7 @@ func (a *app) itemName(c *ui.Context, p *Placement, m *Media, bx box, cm *camera
 	if p.Frame == FramePolaroid {
 		ui.Text(c.Key("name"), name).FontSize(bx.W * 0.045).TextColor(ui.Hex("#55524c")).SingleLine().
 			Absolute().Left(inset * 1.4).Right(inset * 1.4).Bottom(bx.W * polaroidBottom * 0.34).PassThrough().
-			Transition(ui.ElementTransition{Enter: motion, Exit: motion})
+			Transition(ui.ElementTransition{Colors: true, Enter: motion, Exit: motion})
 		return
 	}
 	// The size of the text on the screen stays about the same as the
@@ -1055,12 +1066,12 @@ func (a *app) itemName(c *ui.Context, p *Placement, m *Media, bx box, cm *camera
 	shade := ui.Box(c.Key("name")).Absolute().Left(0).Right(0).Bottom(0).Height(h).PassThrough().
 		Radius(0, 0, radius, radius).
 		Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.55), 180).
-		Transition(ui.ElementTransition{Enter: motion, Exit: motion})
+		Transition(ui.ElementTransition{Colors: true, Enter: motion, Exit: motion})
 	if p.Frame == FrameCircle {
 		// A circle's foot is too narrow for a shade: a chip instead.
 		shade = ui.Box(c.Key("name")).Absolute().Left(bx.W*0.2).Right(bx.W*0.2).Bottom(bx.H*0.1).PassThrough().
 			Padding(fs*0.3, fs*0.7).Radius(fs).Background(ui.RGBA(0, 0, 0, 0.5)).
-			Transition(ui.ElementTransition{Enter: motion, Exit: motion})
+			Transition(ui.ElementTransition{Colors: true, Enter: motion, Exit: motion})
 		pad, h = 0, 0
 	}
 	shade.Children(func() {
@@ -1100,7 +1111,7 @@ func (a *app) handles(c *ui.Context, k colors, b *Board, p *Placement, bx box, c
 	ks := 14 / cm.zoom
 	knob := ui.Box(c.Key("rotate")).Absolute().Left(bx.W/2-ks/2).Top(-stem-ks).Size(ks, ks).Radius(ks/2).
 		Background(k.accent).Border(2/cm.zoom, white).Cursor(ui.CursorCrosshair).
-		Tooltip("Drag to rotate · Shift snaps to 15° · Double-click straightens").
+		Tooltip(msg.RotateKnobTip()).
 		Shadow(0, 1/cm.zoom, 3/cm.zoom, 0, ui.RGBA(0, 0, 0, 0.3))
 	if holding(knob) {
 		cv.pressed = true
@@ -1275,36 +1286,36 @@ func (a *app) itemMenu(mn *ui.Menu, b *Board, p *Placement, m *Media, list []*Me
 	if !a.cv.sel[p.UID] {
 		a.cv.sel = map[string]bool{p.UID: true}
 	}
-	if mn.Item("Open").Chosen() {
+	if mn.Item(msg.Open()).Chosen() {
 		a.openViewer(list, indexIn(list, m.ID), false)
 	}
 	mn.Separator()
-	if mn.Item("Bring to Front").Shortcut(ui.Cmd, ui.KeyBracketRight).Chosen() {
+	if mn.Item(msg.BringToFront()).Shortcut(ui.Cmd, ui.KeyBracketRight).Chosen() {
 		a.layer(b, 2)
 	}
-	if mn.Item("Bring Forward").Shortcut(0, ui.KeyBracketRight).Chosen() {
+	if mn.Item(msg.BringForward()).Shortcut(0, ui.KeyBracketRight).Chosen() {
 		a.layer(b, 1)
 	}
-	if mn.Item("Send Backward").Shortcut(0, ui.KeyBracketLeft).Chosen() {
+	if mn.Item(msg.SendBackward()).Shortcut(0, ui.KeyBracketLeft).Chosen() {
 		a.layer(b, -1)
 	}
-	if mn.Item("Send to Back").Shortcut(ui.Cmd, ui.KeyBracketLeft).Chosen() {
+	if mn.Item(msg.SendToBack()).Shortcut(ui.Cmd, ui.KeyBracketLeft).Chosen() {
 		a.layer(b, -2)
 	}
 	mn.Separator()
-	mn.Submenu("Frame", func(sm *ui.Menu) {
-		for i, n := range frameNames {
-			if sm.Item(n).Checked(p.Frame == Frame(i)).Chosen() {
+	mn.Submenu(msg.Frame(), func(sm *ui.Menu) {
+		for i, f := range frames {
+			if sm.Item(f.name()).Checked(p.Frame == Frame(i)).Chosen() {
 				a.edit(b, func(q *Placement, _ *Media) { q.Frame = Frame(i) })
 			}
 		}
 	})
-	mn.Submenu("Size", func(sm *ui.Menu) {
+	mn.Submenu(msg.Size(), func(sm *ui.Menu) {
 		for _, s := range []struct {
-			n string
+			n func() string
 			w float32
-		}{{"Small", 200}, {"Medium", 320}, {"Large", 560}, {"Huge", 960}} {
-			if sm.Item(s.n).Chosen() {
+		}{{msg.SizeSmall, 200}, {msg.SizeMedium, 320}, {msg.SizeLarge, 560}, {msg.SizeHuge, 960}} {
+			if sm.Item(s.n()).Chosen() {
 				a.edit(b, func(q *Placement, m *Media) {
 					cx, cy := q.X+q.W/2, q.Y+q.height(m)/2
 					q.W = s.w
@@ -1313,51 +1324,51 @@ func (a *app) itemMenu(mn *ui.Menu, b *Board, p *Placement, m *Media, list []*Me
 			}
 		}
 	})
-	mn.Submenu("Rotate", func(sm *ui.Menu) {
-		if sm.Item("90° Right").Chosen() {
+	mn.Submenu(msg.Rotate(), func(sm *ui.Menu) {
+		if sm.Item(msg.RotateRight()).Chosen() {
 			a.edit(b, func(q *Placement, _ *Media) { q.Rot = normDeg(q.Rot + 90) })
 		}
-		if sm.Item("90° Left").Chosen() {
+		if sm.Item(msg.RotateLeft()).Chosen() {
 			a.edit(b, func(q *Placement, _ *Media) { q.Rot = normDeg(q.Rot - 90) })
 		}
-		if sm.Item("Straighten").Chosen() {
+		if sm.Item(msg.Straighten()).Chosen() {
 			a.edit(b, func(q *Placement, _ *Media) { q.Rot = 0 })
 		}
 	})
-	if mn.Item("Flip Horizontally").Shortcut(0, ui.KeyH).Chosen() {
+	if mn.Item(msg.FlipHorizontally()).Shortcut(0, ui.KeyH).Chosen() {
 		a.edit(b, func(q *Placement, _ *Media) { q.Flip = !q.Flip })
 	}
-	lock := "Lock"
+	lock := msg.Lock()
 	if p.Locked {
-		lock = "Unlock"
+		lock = msg.Unlock()
 	}
 	if mn.Item(lock).Shortcut(ui.Cmd, ui.KeyL).Chosen() {
 		on := !p.Locked
 		a.edit(b, func(q *Placement, _ *Media) { q.Locked = on })
 	}
 	mn.Separator()
-	if mn.Item("Duplicate").Shortcut(ui.Cmd, ui.KeyD).Chosen() {
+	if mn.Item(msg.Duplicate()).Shortcut(ui.Cmd, ui.KeyD).Chosen() {
 		a.duplicateSelected(b)
 	}
-	fav := "Favorite"
+	fav := msg.Favorite()
 	if a.store.Favorites[m.ID] {
-		fav = "Unfavorite"
+		fav = msg.Unfavorite()
 	}
 	if mn.Item(fav).Chosen() {
 		a.toggleFavorite(m.ID)
 	}
-	if mn.Item("Reveal in Finder").Chosen() {
+	if mn.Item(msg.RevealInFinder()).Chosen() {
 		a.reveal(m)
 	}
 	mn.Separator()
-	if mn.Item("Remove from Wall").Shortcut(0, ui.KeyBackspace).Chosen() {
+	if mn.Item(msg.RemoveFromWall()).Shortcut(0, ui.KeyBackspace).Chosen() {
 		a.deleteSelected(b)
 	}
 }
 
 // canvasKeys are the keys of the wall.
 func (a *app) canvasKeys(c *ui.Context, b *Board, cm *camera, stage ui.Element) {
-	if a.viewer != nil || a.palette.Open || c.FocusTakesText() {
+	if a.viewer != nil || a.palette.Open || a.prefs || c.FocusTakesText() {
 		return
 	}
 	cv := a.cv
@@ -1447,7 +1458,7 @@ func (a *app) canvasKeys(c *ui.Context, b *Board, cm *camera, stage ui.Element) 
 		}
 	}
 	// Alt and a digit set the frame of what is chosen.
-	for i := range frameNames {
+	for i := range frames {
 		if c.Shortcut(ui.Alt, ui.Key1+ui.Key(i)) {
 			a.edit(b, func(q *Placement, _ *Media) { q.Frame = Frame(i) })
 		}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	msg "github.com/vaakian/muro/locales"
 )
 
 func aspects(n int) []float32 {
@@ -373,5 +374,144 @@ func TestFastHandles(t *testing.T) {
 	}
 	if a.cv.animating() {
 		t.Fatal("a drag made the items glide")
+	}
+}
+
+// A dragged item is drawn under the pointer in the very frame the pointer
+// moves: no spring, no easing, however fast it goes.
+func TestDragFollowsPointer(t *testing.T) {
+	a, found := newTestApp(t)
+	a.store.Settings.Drawer = false // so that the item's name is the wall's alone
+	b := a.board()
+	a.place(b, []string{found[2].ID}, ui.Point{})
+	tt := ui.NewTester(a.view, 1400, 900)
+	tt.Frame()
+	tt.Frame()
+	a.cv.animUntil = time.Time{}
+	name := a.itemMedia(&b.Items[0]).Name
+	r0, ok := tt.Find(name)
+	if !ok {
+		t.Fatalf("no item; texts %q", tt.Texts())
+	}
+	x, y := r0.X+r0.W/2, r0.Y+r0.H/2
+	tt.Press(x, y)
+	tt.Frame()
+	for i, d := range []float32{40, 260, 270, 600, 20} {
+		tt.Move(x+d, y+d/3)
+		tt.Frame()
+		r, _ := tt.Find(name)
+		if abs(r.X-(r0.X+d)) > 1.5 || abs(r.Y-(r0.Y+d/3)) > 1.5 {
+			t.Fatalf("step %d: drawn at %v,%v, want %v,%v", i, r.X, r.Y, r0.X+d, r0.Y+d/3)
+		}
+	}
+	tt.Release(x+20, y+20.0/3)
+	tt.Frame()
+	r, _ := tt.Find(name)
+	if abs(r.X-(r0.X+20)) > 1.5 {
+		t.Fatalf("moved after release: %v, want %v", r.X, r0.X+20)
+	}
+}
+
+// The sidebar folds to a rail of walls and back, and Settings opens with
+// ⌘, and changes the appearance and the frame of new items.
+func TestRailAndSettings(t *testing.T) {
+	a, found := newTestApp(t)
+	tt := ui.NewTester(a.view, 1400, 900)
+	tt.Frame()
+	if !tt.HasText("Walls") {
+		t.Fatalf("no open sidebar; texts %q", tt.Texts())
+	}
+	tt.Key(ui.Cmd, ui.KeyBackslash)
+	tt.Advance(time.Second)
+	tt.Frame()
+	if a.set().Sidebar || tt.HasText("Walls") {
+		t.Fatalf("sidebar still open; texts %q", tt.Texts())
+	}
+	// The rail shows the wall's initial while it is empty.
+	if !tt.HasText("M") {
+		t.Fatalf("no wall on the rail; texts %q", tt.Texts())
+	}
+
+	tt.Key(ui.Cmd, ui.KeyComma)
+	tt.Advance(time.Second)
+	tt.Frame()
+	if !a.prefs || !tt.HasText("Appearance") || !tt.HasText("Language") {
+		t.Fatalf("no settings; texts %q", tt.Texts())
+	}
+	// Wall keys stay with the sheet.
+	b := a.board()
+	a.place(b, []string{found[0].ID}, ui.Point{})
+	tt.Key(0, ui.KeyBackspace)
+	if len(b.Items) != 1 {
+		t.Fatalf("Delete reached the wall under Settings")
+	}
+	if err := tt.Click("Light"); err != nil {
+		t.Fatal(err)
+	}
+	if a.set().Appearance != AppearanceLight || a.dark() {
+		t.Fatalf("appearance %d", a.set().Appearance)
+	}
+	if err := tt.Click("Walls"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("Polaroid"); err != nil {
+		t.Fatalf("%v; texts %q", err, tt.Texts())
+	}
+	if a.set().Frame != FramePolaroid {
+		t.Fatalf("frame %d", a.set().Frame)
+	}
+	a.place(b, []string{found[1].ID}, ui.Point{})
+	if p := b.Items[len(b.Items)-1]; p.Frame != FramePolaroid {
+		t.Fatalf("new item's frame %d", p.Frame)
+	}
+	if err := tt.Click("Done"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	tt.Frame()
+	if a.prefs {
+		t.Fatal("Settings still open")
+	}
+}
+
+// A store from before Appearance keeps its look: dark unless light was on.
+func TestAppearanceMigrates(t *testing.T) {
+	for _, c := range []struct {
+		json string
+		want Appearance
+	}{
+		{`{"settings":{"light":true}}`, AppearanceLight},
+		{`{"settings":{"light":false}}`, AppearanceDark},
+		{`{"settings":{"appearance":0}}`, AppearanceSystem},
+	} {
+		dir := t.TempDir()
+		os.WriteFile(filepath.Join(dir, "library.json"), []byte(c.json), 0o644)
+		if got := loadStore(dir).Settings.Appearance; got != c.want {
+			t.Errorf("%s: appearance %d, want %d", c.json, got, c.want)
+		}
+	}
+	if got := loadStore(t.TempDir()).Settings.Appearance; got != AppearanceSystem {
+		t.Errorf("new store: appearance %d", got)
+	}
+}
+
+// Every message is in Chinese too, with its plurals and arguments.
+func TestChinese(t *testing.T) {
+	zh, en := msg.In("zh-Hans"), msg.In("en")
+	for _, c := range [][2]string{
+		{zh.SourceAll(), "全部媒体"},
+		{en.WallItems(1), "1 item"},
+		{en.WallItems(3), "3 items"},
+		{zh.WallItems(3), "3 项"},
+		{en.AddedToWall(2, "Trip"), "Added 2 items to Trip"},
+	} {
+		if c[0] != c[1] {
+			t.Errorf("got %q, want %q", c[0], c[1])
+		}
+	}
+	// A language the app isn't written in falls back to English.
+	if got := msg.In("fr").SourceAll(); got != "All Media" {
+		t.Errorf("fr: %q", got)
 	}
 }

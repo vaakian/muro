@@ -3,6 +3,14 @@
   "identifier": "dev.vaakian.muro",
   "version": "0.2.0",
   "out": "build",
-  "ios": { "minimumSystemVersion": "17.0" },
-  "android": { "minSdk": 26 }
+  "ios": {
+    "minimumSystemVersion": "17.0"
+  },
+  "android": {
+    "minSdk": 26
+  },
+  "i18n": {
+    "dir": "locales",
+    "source": "en"
+  }
 }

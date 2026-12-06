@@ -12,7 +12,11 @@ The wall becomes a free canvas.
 - **Arrange panel**: grid, masonry, rows, line, column, circle, fan, pile and scatter layouts; spread apart, straighten, tilt, same size, smaller/larger; align and distribute. Order by placement, name, date, kind, size, color or at random.
 - **Library drawer**: browse, search and sort the library beside the wall; drag or double-click to add, with ✓ on what's already placed.
 - Smooth camera: pinch, ⌘-scroll, Space-drag, middle-button pan, and gliding zoom to fit.
-- Handles stay held on fast pointer moves, and items drop exactly where you let go.
+- **Zero-lag dragging**: a dragged item stays exactly under the pointer, every frame; handles stay held on fast moves, and items drop exactly where you let go.
+- **English and Simplified Chinese**: Muro follows the system language and falls back to English. Switch it live in Settings or View → Language.
+- **Settings** (⌘,): language, appearance (system, light or dark), names, the frame of new items, snapping, the dot grid, wall videos, slideshow timing, library folders, the thumbnail cache and FFmpeg status, and About.
+- **Foldable sidebar** (⌘\\): folds to a rail of wall covers and library icons, and back.
+- Circle frames cast round shadows.
 
 ## v0.1.0
 

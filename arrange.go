@@ -1,6 +1,7 @@
 package main
 
 import (
+	msg "github.com/vaakian/muro/locales"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -439,7 +440,25 @@ const (
 	OrderShuffle
 )
 
-var orderNames = []string{"As Placed", "Name", "Date", "Type", "File Size", "Color", "Shuffle"}
+var orders = []Order{OrderPlace, OrderName, OrderDate, OrderKind, OrderSize, OrderColor, OrderShuffle}
+
+func (o Order) name() string {
+	switch o {
+	case OrderName:
+		return msg.OrderName()
+	case OrderDate:
+		return msg.OrderDate()
+	case OrderKind:
+		return msg.OrderKind()
+	case OrderSize:
+		return msg.OrderSize()
+	case OrderColor:
+		return msg.OrderColor()
+	case OrderShuffle:
+		return msg.OrderShuffle()
+	}
+	return msg.OrderPlaced()
+}
 
 // isLayout tells the tools that lay the items out anew, rather than adjust
 // them.

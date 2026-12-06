@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	msg "github.com/vaakian/muro/locales"
 	"os"
 	"path/filepath"
 	"strings"
@@ -117,7 +118,23 @@ const (
 	FrameFloat
 )
 
-var frameNames = []string{"Plain", "Rounded", "Polaroid", "Circle", "Floating"}
+// frames are the frames, in their order in menus.
+var frames = []Frame{FramePlain, FrameRounded, FramePolaroid, FrameCircle, FrameFloat}
+
+// name is the frame's name in the language the app shows.
+func (f Frame) name() string {
+	switch f {
+	case FrameRounded:
+		return msg.FrameRounded()
+	case FramePolaroid:
+		return msg.FramePolaroid()
+	case FrameCircle:
+		return msg.FrameCircle()
+	case FrameFloat:
+		return msg.FrameFloating()
+	}
+	return msg.FramePlain()
+}
 
 // Placement is where a board's item sits on its canvas, in canvas units:
 // its box before it turns, about its center, by Rot degrees clockwise.
@@ -225,7 +242,7 @@ type Settings struct {
 	AutoPlay   bool    `json:"autoPlay"` // every video in view plays
 	Interval   float64 `json:"interval"` // slideshow seconds
 	Sort       Sort    `json:"sort"`
-	Light      bool    `json:"light"`
+	Light      bool    `json:"light,omitempty"` // before Appearance
 	Sidebar    bool    `json:"sidebar"`
 	KenBurns   bool    `json:"kenBurns"`
 	LivePage   int     `json:"livePage"`
@@ -237,6 +254,33 @@ type Settings struct {
 	DrawerW    float64 `json:"drawerW"`
 	// Names is when the items of a wall show their names.
 	Names NameMode `json:"names"`
+	// Appearance is light, dark or the system's.
+	Appearance Appearance `json:"appearance"`
+	// Frame is the frame of the items put on a wall.
+	Frame Frame `json:"frame"`
+	// Grid shows the dot grid behind a wall.
+	Grid bool `json:"grid"`
+}
+
+// Appearance is the look of the app: the system's, light or dark.
+type Appearance int
+
+const (
+	AppearanceSystem Appearance = iota
+	AppearanceLight
+	AppearanceDark
+)
+
+var appearances = []Appearance{AppearanceSystem, AppearanceLight, AppearanceDark}
+
+func (ap Appearance) name() string {
+	switch ap {
+	case AppearanceLight:
+		return msg.AppearanceLight()
+	case AppearanceDark:
+		return msg.AppearanceDark()
+	}
+	return msg.AppearanceSystem()
 }
 
 // NameMode is when an item on a wall shows its name.
@@ -252,7 +296,17 @@ const (
 	NamesAlways
 )
 
-var nameModeNames = []string{"Off", "On Hover", "Always"}
+var nameModes = []NameMode{NamesOff, NamesHover, NamesAlways}
+
+func (n NameMode) name() string {
+	switch n {
+	case NamesHover:
+		return msg.NamesHover()
+	case NamesAlways:
+		return msg.NamesAlways()
+	}
+	return msg.NamesOff()
+}
 
 // Sort orders the media of a view.
 type Sort int
@@ -265,7 +319,21 @@ const (
 	SortShuffle
 )
 
-var sortNames = []string{"Newest", "Oldest", "Name", "Size", "Shuffle"}
+var sorts = []Sort{SortNewest, SortOldest, SortName, SortSize, SortShuffle}
+
+func (s Sort) name() string {
+	switch s {
+	case SortOldest:
+		return msg.SortOldest()
+	case SortName:
+		return msg.SortName()
+	case SortSize:
+		return msg.SortSize()
+	case SortShuffle:
+		return msg.SortShuffle()
+	}
+	return msg.SortNewest()
+}
 
 func defaultSettings() Settings {
 	return Settings{
@@ -283,6 +351,7 @@ func defaultSettings() Settings {
 		Drawer:     true,
 		Snap:       true,
 		DrawerW:    300,
+		Grid:       true,
 	}
 }
 
@@ -326,6 +395,16 @@ func loadStore(dir string) *Store {
 	if s.Settings.LiveTarget <= 0 {
 		s.Settings.LiveTarget = 9
 	}
+	// Light was the only choice of appearance before Appearance; dark was
+	// the default.
+	if data, err := os.ReadFile(s.path); err == nil && !strings.Contains(string(data), `"appearance"`) {
+		if s.Settings.Light {
+			s.Settings.Appearance = AppearanceLight
+		} else {
+			s.Settings.Appearance = AppearanceDark
+		}
+	}
+	s.Settings.Light = false
 	if s.Settings.DrawerW < 220 {
 		s.Settings.DrawerW = 300
 	}

@@ -7,10 +7,11 @@ package main
 import (
 	"log"
 	"os"
-	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/ui"
+	msg "github.com/vaakian/muro/locales"
 )
 
 func main() {
@@ -39,7 +40,19 @@ func main() {
 	}
 
 	app.WhenReady(func() {
+		a.lang = app.ChosenLocale()
+		if v := app.Version(); v != "" {
+			a.version = v
+		}
+		a.setLocale = app.SetLocale
 		app.SetMenu(a.menu())
+		// The menus say their items in the language shown.
+		app.OnLocaleChanged(func(string) {
+			app.SetMenu(a.menu())
+			if a.win != nil {
+				a.win.Update(func() {})
+			}
+		})
 		a.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:           "Muro",
 			Width:           1280,
@@ -65,52 +78,71 @@ func main() {
 		}
 		store.flush()
 	})
-	_ = time.Second
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
 	}
 }
 
-// menu is the application's menu bar.
+// menu is the application's menu bar, in the language the app shows.
 func (a *app) menu() *mygo.Menu {
 	do := func(id string) func(*mygo.MenuItem, *mygo.Window) {
 		return func(*mygo.MenuItem, *mygo.Window) { a.win.Update(func() { a.run(id) }) }
 	}
+	chosen := mygo.App.ChosenLocale()
+	langs := []*mygo.MenuItem{{Label: msg.LanguageSystem(), Type: mygo.MenuItemRadio, Checked: chosen == "",
+		Click: func(*mygo.MenuItem, *mygo.Window) { a.win.Update(func() { a.chooseLocale("") }) }}}
+	for _, t := range msg.Catalog.Languages() {
+		langs = append(langs, &mygo.MenuItem{Label: i18n.Autonym(t), Type: mygo.MenuItemRadio, Checked: chosen == t,
+			Click: func(*mygo.MenuItem, *mygo.Window) { a.win.Update(func() { a.chooseLocale(t) }) }})
+	}
 	return mygo.NewMenu([]*mygo.MenuItem{
-		{Role: mygo.RoleAppMenu},
-		{Label: "File", Submenu: []*mygo.MenuItem{
-			{Label: "Add Folder…", Accelerator: "CmdOrCtrl+O", Click: do("add-folder")},
-			{Label: "Add Files…", Accelerator: "CmdOrCtrl+Shift+O", Click: do("add-files")},
-			{Label: "New Wall", Accelerator: "CmdOrCtrl+N", Click: do("new-wall")},
+		{Label: "Muro", Submenu: []*mygo.MenuItem{
+			{Role: mygo.RoleAbout},
 			mygo.Separator(),
-			{Label: "Rescan Library", Accelerator: "CmdOrCtrl+R", Click: do("rescan")},
+			{Label: msg.Settings(), Accelerator: "CmdOrCtrl+,", Click: do("settings")},
+			mygo.Separator(),
+			{Role: mygo.RoleServices},
+			mygo.Separator(),
+			{Role: mygo.RoleHide},
+			{Role: mygo.RoleHideOthers},
+			{Role: mygo.RoleUnhide},
+			mygo.Separator(),
+			{Role: mygo.RoleQuit},
+		}},
+		{Label: msg.MenuFile(), Submenu: []*mygo.MenuItem{
+			{Label: msg.AddFolder(), Accelerator: "CmdOrCtrl+O", Click: do("add-folder")},
+			{Label: msg.AddFiles(), Accelerator: "CmdOrCtrl+Shift+O", Click: do("add-files")},
+			{Label: msg.NewWall(), Accelerator: "CmdOrCtrl+N", Click: do("new-wall")},
+			mygo.Separator(),
+			{Label: msg.RescanLibrary(), Accelerator: "CmdOrCtrl+R", Click: do("rescan")},
 			mygo.Separator(),
 			{Role: mygo.RoleClose},
 		}},
 		{Role: mygo.RoleEditMenu},
-		{Label: "Wall", Submenu: []*mygo.MenuItem{
-			{Label: "Undo", Click: do("undo")},
-			{Label: "Redo", Click: do("redo")},
+		{Label: msg.MenuWall(), Submenu: []*mygo.MenuItem{
+			{Label: msg.Undo(), Click: do("undo")},
+			{Label: msg.Redo(), Click: do("redo")},
 			mygo.Separator(),
-			{Label: "Tidy into Grid", Click: do("tool-grid")},
-			{Label: "Tidy into Masonry", Click: do("tool-masonry")},
-			{Label: "Tidy into Rows", Click: do("tool-rows")},
-			{Label: "Scatter", Click: do("tool-scatter")},
-			{Label: "Spread Apart", Click: do("tool-unoverlap")},
+			{Label: msg.MenuTidyGrid(), Click: do("tool-grid")},
+			{Label: msg.MenuTidyMasonry(), Click: do("tool-masonry")},
+			{Label: msg.MenuTidyRows(), Click: do("tool-rows")},
+			{Label: msg.ToolScatter(), Click: do("tool-scatter")},
+			{Label: msg.ToolSpread(), Click: do("tool-unoverlap")},
 			mygo.Separator(),
-			{Label: "Zoom to Fit", Click: do("fit")},
-			{Label: "Toggle Snapping", Click: do("snap")},
+			{Label: msg.ZoomToFit(), Click: do("fit")},
+			{Label: msg.CmdToggleSnapping(), Click: do("snap")},
 			mygo.Separator(),
-			{Label: "Present Wall", Click: do("slideshow")},
+			{Label: msg.PresentWall(), Click: do("slideshow")},
 			mygo.Separator(),
-			{Label: "Clear Wall", Click: do("clear-wall")},
+			{Label: msg.CmdClearWall(), Click: do("clear-wall")},
 		}},
-		{Label: "View", Submenu: []*mygo.MenuItem{
-			{Label: "Toggle Sidebar", Click: do("sidebar")},
-			{Label: "Toggle Library", Accelerator: "CmdOrCtrl+Shift+L", Click: do("drawer")},
-			{Label: "Names: Off / On Hover / Always", Accelerator: "CmdOrCtrl+Alt+N", Click: do("names")},
-			{Label: "Toggle Light / Dark", Click: do("theme")},
-			{Label: "Command Palette…", Click: func(*mygo.MenuItem, *mygo.Window) {
+		{Label: msg.MenuView(), Submenu: []*mygo.MenuItem{
+			{Label: msg.ToggleSidebar(), Click: do("sidebar")},
+			{Label: msg.CmdToggleLibrary(), Accelerator: "CmdOrCtrl+Shift+L", Click: do("drawer")},
+			{Label: msg.CmdNames(), Accelerator: "CmdOrCtrl+Alt+N", Click: do("names")},
+			{Label: msg.CmdToggleTheme(), Click: do("theme")},
+			{Label: msg.Language(), Submenu: langs},
+			{Label: msg.CommandPalette(), Click: func(*mygo.MenuItem, *mygo.Window) {
 				a.win.Update(func() { a.palette.Open = true })
 			}},
 			mygo.Separator(),

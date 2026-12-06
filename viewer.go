@@ -2,8 +2,11 @@ package main
 
 import (
 	"fmt"
+	"github.com/egoist/mygo/i18n"
+	msg "github.com/vaakian/muro/locales"
 	"math"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -204,16 +207,16 @@ func (a *app) viewerView(c *ui.Context, k colors) {
 			top.Children(func() {
 				ui.Column(c).Gap(1).MinWidth(0).Shrink(1).Children(func() {
 					ui.Text(c, m.Name).FontSize(13).FontWeight(600).TextColor(white).SingleLine()
-					ui.Text(c, fmt.Sprintf("%d of %d", v.idx+1, len(v.list))).FontSize(11).TextColor(ui.RGBA(255, 255, 255, 0.55)).FontFeatures("tnum")
+					ui.Text(c, msg.ViewerCounter(v.idx+1, len(v.list))).FontSize(11).TextColor(ui.RGBA(255, 255, 255, 0.55)).FontFeatures("tnum")
 				})
 				ui.Spacer(c)
 				dk := k
 				dk.muted, dk.text, dk.hover, dk.accentSoft = ui.RGBA(255, 255, 255, 0.75), white, ui.RGBA(255, 255, 255, 0.12), ui.RGBA(255, 255, 255, 0.16)
 				if m.Kind != KindVideo {
-					if a.iconButton(c, "v-zoomout", icZoomOut, "Zoom Out (−)", false, dk).Clicked() {
+					if a.iconButton(c, "v-zoomout", icZoomOut, tip(msg.ZoomOut(), "−"), false, dk).Clicked() {
 						v.setZoom(v.zoom / 1.4)
 					}
-					if a.iconButton(c, "v-zoomin", icZoomIn, "Zoom In (+)", false, dk).Clicked() {
+					if a.iconButton(c, "v-zoomin", icZoomIn, tip(msg.ZoomIn(), "+"), false, dk).Clicked() {
 						v.setZoom(v.zoom * 1.4)
 					}
 				}
@@ -221,32 +224,32 @@ func (a *app) viewerView(c *ui.Context, k colors) {
 				if v.slideshow {
 					ic = icPause
 				}
-				if a.iconButton(c, "v-slides", ic, "Slideshow (S)", v.slideshow, dk).Clicked() {
+				if a.iconButton(c, "v-slides", ic, tip(msg.Slideshow(), "S"), v.slideshow, dk).Clicked() {
 					v.toggleSlideshow()
 				}
 				fav := icHeart
 				if a.store.Favorites[m.ID] {
 					fav = icHeartOn
 				}
-				if a.iconButton(c, "v-fav", fav, "Favorite (F)", a.store.Favorites[m.ID], dk).Clicked() {
+				if a.iconButton(c, "v-fav", fav, tip(msg.Favorite(), "F"), a.store.Favorites[m.ID], dk).Clicked() {
 					a.toggleFavorite(m.ID)
 				}
-				add := a.iconButton(c, "v-board", icBoard, "Add to Wall", false, dk)
+				add := a.iconButton(c, "v-board", icBoard, msg.AddToWall(), false, dk)
 				add.Menu(func(mn *ui.Menu) { a.addToBoardMenu(mn, []string{m.ID}) })
-				if a.iconButton(c, "v-reveal", icReveal, "Reveal in Finder", false, dk).Clicked() {
+				if a.iconButton(c, "v-reveal", icReveal, msg.RevealInFinder(), false, dk).Clicked() {
 					a.reveal(m)
 				}
-				if a.iconButton(c, "v-info", icInfo, "Info (I)", v.info, dk).Clicked() {
+				if a.iconButton(c, "v-info", icInfo, tip(msg.Info(), "I"), v.info, dk).Clicked() {
 					v.info = !v.info
 				}
 				fs := icExpand
 				if a.fullScreen() {
 					fs = icShrink
 				}
-				if a.iconButton(c, "v-fs", fs, "Full Screen (⌃⌘F)", false, dk).Clicked() {
+				if a.iconButton(c, "v-fs", fs, tip(msg.FullScreen(), "⌃⌘F"), false, dk).Clicked() {
 					a.win.ToggleFullScreen()
 				}
-				if a.iconButton(c, "v-close", icClose, "Close (Esc)", false, dk).Clicked() {
+				if a.iconButton(c, "v-close", icClose, tip(msg.Close(), "Esc"), false, dk).Clicked() {
 					a.closeViewer()
 				}
 			})
@@ -361,7 +364,7 @@ func (a *app) viewerStage(c *ui.Context, k colors, v *viewer, m *Media, player *
 					if a.pics.failed(m, picFull) {
 						ui.Column(c).Fill().Center().Gap(8).Children(func() {
 							ui.Icon(c, icImage).Size(40, 40).TextColor(ui.RGBA(255, 255, 255, 0.4))
-							ui.Text(c, "Can’t show this file").TextColor(ui.RGBA(255, 255, 255, 0.6))
+							ui.Text(c, msg.CantShow()).TextColor(ui.RGBA(255, 255, 255, 0.6))
 						})
 					} else {
 						ui.Box(c).Fill().Center().Children(func() { ui.Spinner(c) })
@@ -387,9 +390,9 @@ func (a *app) viewerStage(c *ui.Context, k colors, v *viewer, m *Media, player *
 			if m.Kind == KindVideo && (player == nil || v.playerErr != nil) {
 				if v.playerErr != nil {
 					ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(8).Children(func() {
-						ui.Text(c, "This video can’t play here").FontSize(15).FontWeight(600).TextColor(white)
+						ui.Text(c, msg.CantPlay()).FontSize(15).FontWeight(600).TextColor(white)
 						ui.Text(c, v.playerErr.Error()).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.6)).MaxWidth(420).TextAlign(ui.Center)
-						if ui.Button(c, "Open with Default App").Clicked() {
+						if ui.Button(c, msg.OpenWithDefaultApp()).Clicked() {
 							a.openExternal(m)
 						}
 					})
@@ -411,7 +414,7 @@ func (a *app) viewerStage(c *ui.Context, k colors, v *viewer, m *Media, player *
 					ic = icRight
 				}
 				arrow := ui.ButtonBase(c.Key(fmt.Sprint("arrow", d))).Absolute().TopPercent(50).Size(44, 44).Margin(-22, 0, 0, 0).
-					Radius(22).Center().Background(ui.RGBA(255, 255, 255, 0.10)).Label(map[int]string{-1: "Previous", 1: "Next"}[d])
+					Radius(22).Center().Background(ui.RGBA(255, 255, 255, 0.10)).Label(map[int]string{-1: msg.Previous(), 1: msg.Next()}[d])
 				if d < 0 {
 					arrow.Left(16)
 				} else {
@@ -489,7 +492,7 @@ func (a *app) videoControls(c *ui.Context, k colors, v *viewer, p *ui.VideoPlaye
 				if p.Playing() {
 					ic = icPause
 				}
-				if a.iconButton(c, "play", ic, "Play / Pause (Space)", false, dk).Clicked() {
+				if a.iconButton(c, "play", ic, tip(msg.PlayPause(), "Space"), false, dk).Clicked() {
 					togglePlay(p)
 				}
 				dur := p.Duration()
@@ -520,16 +523,16 @@ func (a *app) videoControls(c *ui.Context, k colors, v *viewer, p *ui.VideoPlaye
 				if v.muted || v.volume == 0 {
 					vic = icMuted
 				}
-				if a.iconButton(c, "mute", vic, "Mute (M)", false, dk).Clicked() {
+				if a.iconButton(c, "mute", vic, tip(msg.Mute(), "M"), false, dk).Clicked() {
 					v.muted = !v.muted
 					p.SetMuted(v.muted)
 				}
 				vol := v.volume
-				if ui.Slider(c.Key("vol"), &vol, 0, 1).Width(70).Label("Volume").Changed() {
+				if ui.Slider(c.Key("vol"), &vol, 0, 1).Width(70).Label(msg.Volume()).Changed() {
 					v.volume, v.muted = vol, false
 					p.SetVolume(vol).SetMuted(false)
 				}
-				rate := ui.ButtonBase(c.Key("rate")).Padding(4, 6).Radius(6).Label("Speed").Tooltip("Speed")
+				rate := ui.ButtonBase(c.Key("rate")).Padding(4, 6).Radius(6).Label(msg.Speed()).Tooltip(msg.Speed())
 				if rate.Hovered() {
 					rate.Background(dk.hover)
 				}
@@ -543,7 +546,7 @@ func (a *app) videoControls(c *ui.Context, k colors, v *viewer, p *ui.VideoPlaye
 						}
 					}
 				})
-				if a.iconButton(c, "loop", icRepeat, "Loop (L)", v.loop, dk).Clicked() {
+				if a.iconButton(c, "loop", icRepeat, tip(msg.Loop(), "L"), v.loop, dk).Clicked() {
 					v.loop = !v.loop
 					p.SetLoop(v.loop)
 				}
@@ -606,22 +609,22 @@ func (a *app) infoPanel(c *ui.Context, k colors, m *Media) {
 					return
 				}
 				ui.Column(c).Gap(3).Children(func() {
-					ui.Text(c, label).FontSize(10.5).FontWeight(600).TextColor(dim).LetterSpacing(0.4)
+					ui.Text(c, strings.ToUpper(label)).FontSize(10.5).FontWeight(600).TextColor(dim).LetterSpacing(0.4)
 					ui.Text(c, value).FontSize(13).TextColor(white).Selectable()
 				})
 			}
-			kind := map[Kind]string{KindImage: "Photo", KindVideo: "Video", KindAnimated: "Animated GIF"}[m.Kind]
-			row("KIND", kind+" · "+filepath.Ext(m.Name))
+			kind := map[Kind]string{KindImage: msg.KindPhoto(), KindVideo: msg.KindVideo(), KindAnimated: msg.KindGIF()}[m.Kind]
+			row(msg.InfoKind(), kind+" · "+filepath.Ext(m.Name))
 			if m.W > 0 {
 				mp := float64(m.W*m.H) / 1e6
-				row("DIMENSIONS", fmt.Sprintf("%d × %d  (%.1f MP)", m.W, m.H, mp))
+				row(msg.InfoDimensions(), fmt.Sprintf("%d × %d  (%.1f MP)", m.W, m.H, mp))
 			}
 			if m.Duration > 0 {
-				row("DURATION", clock(m.Duration))
+				row(msg.InfoDuration(), clock(m.Duration))
 			}
-			row("SIZE", humanSize(m.Size))
-			row("MODIFIED", m.ModTime.Format("Jan 2, 2006 at 15:04"))
-			row("FOLDER", filepath.Dir(m.Path))
+			row(msg.InfoSize(), humanSize(m.Size))
+			row(msg.InfoModified(), i18n.FormatDate(i18n.Locale(), m.ModTime, i18n.DateOptions{Date: i18n.MediumStyle, Time: i18n.ShortStyle}))
+			row(msg.InfoFolder(), filepath.Dir(m.Path))
 			var walls []string
 			for _, b := range a.store.Boards {
 				if b.has(m.ID) {
@@ -633,18 +636,18 @@ func (a *app) infoPanel(c *ui.Context, k colors, m *Media) {
 				for _, w := range walls[1:] {
 					s += ", " + w
 				}
-				row("ON WALLS", s)
+				row(msg.InfoOnWalls(), s)
 			}
 			ui.Row(c).Gap(8).MarginTop(6).Children(func() {
-				if ui.Button(c, "Reveal").Clicked() {
+				if ui.Button(c, msg.Reveal()).Clicked() {
 					a.reveal(m)
 				}
-				if ui.Button(c, "Open With…").Clicked() {
+				if ui.Button(c, msg.OpenWith()).Clicked() {
 					a.openExternal(m)
 				}
-				if ui.Button(c, "Copy Path").Clicked() {
+				if ui.Button(c, msg.CopyPath()).Clicked() {
 					mygo.Clipboard.WriteText(m.Path)
-					a.toast("Copied path")
+					a.toast(msg.CopiedPath())
 				}
 			})
 		})

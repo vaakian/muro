@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	msg "github.com/vaakian/muro/locales"
 	"path/filepath"
 	"time"
 
@@ -15,8 +16,19 @@ type colors struct {
 	dark                                                                                bool
 }
 
+// dark reports whether the app looks dark: as chosen, or as the system.
+func (a *app) dark() bool {
+	switch a.set().Appearance {
+	case AppearanceLight:
+		return false
+	case AppearanceDark:
+		return true
+	}
+	return a.sysDark
+}
+
 func (a *app) colors() colors {
-	if a.set().Light {
+	if !a.dark() {
 		return colors{
 			bg: ui.Hex("#f4f4f1"), side: ui.Hex("#ececea"), panel: ui.Hex("#fafaf8"), raised: ui.Hex("#ffffff"),
 			hover: ui.RGBA(0, 0, 0, 0.055), line: ui.RGBA(0, 0, 0, 0.08), text: ui.Hex("#18181b"),
@@ -60,6 +72,8 @@ func (a *app) view(c *ui.Context) {
 	a.frame++
 	a.pics.tick()
 	a.play.tick()
+	// The theme before the app sets its own is the system's.
+	a.sysDark = c.Theme().Dark
 	k := a.colors()
 	c.SetTheme(a.theme(k))
 	for _, msg := range a.pendingToast {
@@ -77,9 +91,7 @@ func (a *app) view(c *ui.Context) {
 	a.dropHover = root.FileDragOver()
 
 	ui.Row(c).Fill().AlignItems(ui.Stretch).Background(k.bg).Children(func() {
-		if a.set().Sidebar {
-			a.sidebar(c, k)
-		}
+		a.sidebar(c, k)
 		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
 			a.toolbar(c, k, b)
 			a.canvasView(c, k, b)
@@ -92,6 +104,7 @@ func (a *app) view(c *ui.Context) {
 	if a.viewer != nil {
 		a.viewerView(c, k)
 	}
+	a.prefsSheet(c, k)
 	a.commandPalette(c)
 	if a.play.sweep() {
 		c.After(700 * time.Millisecond)
@@ -100,10 +113,34 @@ func (a *app) view(c *ui.Context) {
 
 // ---- Sidebar ----
 
+// Widths of the sidebar, open and folded to a rail of icons.
+const (
+	sideW = 228
+	railW = 60
+)
+
+// sidebar is the walls and the library at the left: a column of names,
+// or folded, a rail of covers and icons.
 func (a *app) sidebar(c *ui.Context, k colors) {
+	open := a.set().Sidebar
+	w := float32(railW)
+	if open {
+		w = sideW
+	}
+	ui.Column(c.Key("sidebar")).Width(w).Shrink(0).Clip().
+		Transition(ui.ElementTransition{Size: true, Animation: &ui.Smooth}).Children(func() {
+		if open {
+			a.sideFull(c, k)
+		} else {
+			a.sideRail(c, k)
+		}
+	})
+}
+
+func (a *app) sideFull(c *ui.Context, k colors) {
 	bar := c.TitleBar()
 	all, photos, videos, favs, roots := a.counts()
-	ui.Column(c).Width(228).Shrink(0).Background(k.side).BorderWidth(0, 1, 0, 0).BorderColor(k.line).Children(func() {
+	ui.Column(c.Key("side-full")).Width(sideW).Grow(1).Background(k.side).BorderWidth(0, 1, 0, 0).BorderColor(k.line).Children(func() {
 		// The title bar's room, with the traffic lights.
 		ui.Row(c).Height(max(bar.Bottom+10, 44)).Shrink(0).DragWindow()
 		ui.Scroll(c.Key("side")).Grow(1).PaddingX(10).PaddingBottom(12).DragWindow().Children(func() {
@@ -111,7 +148,7 @@ func (a *app) sidebar(c *ui.Context, k colors) {
 				ui.Icon(c, icLogo).Size(20, 20).TextColor(k.accent)
 				ui.Text(c, "Muro").FontSize(17).FontWeight(650).LetterSpacing(-0.2)
 			})
-			a.sideHeader(c, k, "Walls", func() {
+			a.sideHeader(c, k, msg.SideWalls(), func() {
 				b := a.newBoard("")
 				a.renaming, a.draftName = b.ID, b.Name
 			})
@@ -120,29 +157,29 @@ func (a *app) sidebar(c *ui.Context, k colors) {
 			}
 
 			ui.Box(c).Height(14)
-			a.sideHeader(c, k, "Library", nil)
-			a.sourceItem(c, k, source{srcAll, ""}, icAll, "All Media", all)
-			a.sourceItem(c, k, source{srcPhotos, ""}, icImage, "Photos", photos)
-			a.sourceItem(c, k, source{srcVideos, ""}, icFilm, "Videos", videos)
-			a.sourceItem(c, k, source{srcFavorites, ""}, icHeart, "Favorites", favs)
+			a.sideHeader(c, k, msg.SideLibrary(), nil)
+			a.sourceItem(c, k, source{srcAll, ""}, icAll, msg.SourceAll(), all)
+			a.sourceItem(c, k, source{srcPhotos, ""}, icImage, msg.SourcePhotos(), photos)
+			a.sourceItem(c, k, source{srcVideos, ""}, icFilm, msg.SourceVideos(), videos)
+			a.sourceItem(c, k, source{srcFavorites, ""}, icHeart, msg.SourceFavorites(), favs)
 
 			ui.Box(c).Height(14)
-			a.sideHeader(c, k, "Folders", func() { a.chooseFolders() })
+			a.sideHeader(c, k, msg.SideFolders(), func() { a.chooseFolders() })
 			if len(a.store.Roots) == 0 {
-				ui.Text(c, "Add a folder of photos and videos").FontSize(12).TextColor(k.faint).Padding(4, 10)
+				ui.Text(c, msg.SideFoldersEmpty()).FontSize(12).TextColor(k.faint).Padding(4, 10)
 			}
 			for _, r := range a.store.Roots {
 				row := a.sourceItem(c, k, source{srcFolder, r}, icFolder, filepath.Base(r), roots[r])
 				row.Tooltip(r)
 				row.ContextMenu(func(m *ui.Menu) {
-					if m.Item("Reveal in Finder").Chosen() {
+					if m.Item(msg.RevealInFinder()).Chosen() {
 						go openInFinder(r)
 					}
-					if m.Item("Rescan").Chosen() {
+					if m.Item(msg.Rescan()).Chosen() {
 						a.scanRoot(r, nil)
 					}
 					m.Separator()
-					if m.Item("Remove from Library").Chosen() {
+					if m.Item(msg.RemoveFromLibrary()).Chosen() {
 						a.removeRoot(r)
 					}
 				})
@@ -156,7 +193,7 @@ func (a *app) sideHeader(c *ui.Context, k colors, title string, add func()) {
 	ui.Row(c).Padding(4, 6, 4, 10).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, title).FontSize(11).FontWeight(600).TextColor(k.faint).LetterSpacing(0.4).Grow(1)
 		if add != nil {
-			b := ui.ButtonBase(c.Key("add-" + title)).Padding(3).Radius(6).Label("Add to " + title).Tooltip("Add…")
+			b := ui.ButtonBase(c.Key("add-" + title)).Padding(3).Radius(6).Label(msg.AddTo() + " " + title).Tooltip(msg.Add())
 			if b.Hovered() {
 				b.Background(k.hover)
 			}
@@ -249,31 +286,35 @@ func (a *app) boardItem(c *ui.Context, k colors, b *Board) {
 	// Media from the library dropped on another wall go onto it.
 	if d, ok := ui.Drop[*dragMedia](row); ok {
 		a.place(b, d.ids, a.emptySpot(b))
-		a.toast(fmt.Sprintf("Added %s to %s", plural(len(d.ids), "item", "items"), b.Name))
+		a.toast(msg.AddedToWall(len(d.ids), b.Name))
 	}
 	if _, ok := ui.DragOver[*dragMedia](row); ok {
 		row.Background(k.accentSoft).Border(1, k.accent)
 	}
-	row.ContextMenu(func(m *ui.Menu) {
-		if m.Item("Rename").Chosen() {
-			a.renaming, a.draftName = b.ID, b.Name
+	row.ContextMenu(func(m *ui.Menu) { a.boardMenu(m, b) })
+}
+
+// boardMenu is the context menu of a wall in the sidebar.
+func (a *app) boardMenu(m *ui.Menu, b *Board) {
+	if m.Item(msg.Rename()).Chosen() {
+		a.store.Settings.Sidebar = true
+		a.renaming, a.draftName = b.ID, b.Name
+	}
+	if m.Item(msg.DuplicateWall()).Chosen() {
+		nb := a.newBoard(msg.WallCopyName(b.Name))
+		for _, p := range b.Items {
+			p.UID = newUID()
+			nb.Items = append(nb.Items, p)
 		}
-		if m.Item("Duplicate Wall").Chosen() {
-			nb := a.newBoard(b.Name + " copy")
-			for _, p := range b.Items {
-				p.UID = newUID()
-				nb.Items = append(nb.Items, p)
-			}
-			nb.Placed = true
-		}
-		if m.Item("Play Slideshow").Chosen() {
-			a.openViewer(a.boardMedia(b), 0, true)
-		}
-		m.Separator()
-		if m.Item("Delete Wall").Chosen() {
-			a.deleteBoard(b.ID)
-		}
-	})
+		nb.Placed = true
+	}
+	if m.Item(msg.PlaySlideshow()).Chosen() {
+		a.openViewer(a.boardMedia(b), 0, true)
+	}
+	m.Separator()
+	if m.Item(msg.DeleteWall()).Chosen() {
+		a.deleteBoard(b.ID)
+	}
 }
 
 func (a *app) sideFooter(c *ui.Context, k colors) {
@@ -281,27 +322,22 @@ func (a *app) sideFooter(c *ui.Context, k colors) {
 		if a.lib.scanning > 0 {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Spinner(c).Size(12, 12)
-				ui.Text(c, fmt.Sprintf("Scanning… %d found", a.lib.scanned)).FontSize(11).TextColor(k.muted)
+				ui.Text(c, msg.Scanning(a.lib.scanned)).FontSize(11).TextColor(k.muted)
 			})
 		}
 		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-			if a.iconButton(c, "add-media", icFolderAd, "Add Folder… (⌘O)", false, k).Clicked() {
+			if a.iconButton(c, "add-media", icFolderAd, tip(msg.AddFolder(), "⌘O"), false, k).Clicked() {
 				a.chooseFolders()
 			}
-			if a.iconButton(c, "rescan", icRefresh, "Rescan Library", false, k).Clicked() {
+			if a.iconButton(c, "rescan", icRefresh, msg.RescanLibrary(), false, k).Clicked() {
 				a.rescan()
 			}
 			ui.Spacer(c)
-			ic := icSun
-			if a.set().Light {
-				ic = icMoon
-			}
-			if a.iconButton(c, "theme", ic, "Toggle Appearance", false, k).Clicked() {
-				a.store.Settings.Light = !a.store.Settings.Light
-				a.store.save()
-			}
-			if a.iconButton(c, "cmdk", icCommand, "Commands (⌘K)", false, k).Clicked() {
+			if a.iconButton(c, "cmdk", icCommand, tip(msg.Commands(), "⌘K"), false, k).Clicked() {
 				a.palette.Open = true
+			}
+			if a.iconButton(c, "prefs", icGear, tip(msg.SettingsTitle(), "⌘,"), a.prefs, k).Clicked() {
+				a.prefs = true
 			}
 		})
 	})
@@ -337,26 +373,31 @@ func (a *app) toolbar(c *ui.Context, k colors, b *Board) {
 	bar := c.TitleBar()
 	left := float32(14)
 	if !a.set().Sidebar {
-		left = bar.Left + 8
+		// The traffic lights reach over the rail.
+		left = max(14, bar.Left+8-railW)
 	}
 	right := float32(12)
 	if !a.set().Drawer {
 		right += bar.Right
 	}
 	ui.Row(c).Height(max(bar.Height, 52)).Shrink(0).Padding(0, right, 0, left).Gap(6).AlignItems(ui.Center).DragWindow().Children(func() {
-		if a.iconButton(c, "sidebar", icSidebar, "Toggle Sidebar (⌘\\)", false, k).Clicked() {
+		label := msg.CollapseSidebar()
+		if !a.set().Sidebar {
+			label = msg.ExpandSidebar()
+		}
+		if a.iconButton(c, "sidebar", icSidebar, tip(label, "⌘\\"), false, k).Clicked() {
 			a.store.Settings.Sidebar = !a.store.Settings.Sidebar
 			a.store.save()
 		}
 		ui.Row(c).Gap(8).AlignItems(ui.Center).MarginLeft(4).MinWidth(0).Shrink(1).Children(func() {
-			t := ui.Text(c.Key("wall-title"), b.Name).FontSize(15).FontWeight(650).SingleLine().Tooltip("Double-click to rename")
+			t := ui.Text(c.Key("wall-title"), b.Name).FontSize(15).FontWeight(650).SingleLine().Tooltip(msg.WallRenameTip())
 			if t.DoubleClicked() {
 				a.store.Settings.Sidebar = true
 				a.renaming, a.draftName = b.ID, b.Name
 			}
-			sub := plural(len(b.Items), "item", "items")
+			sub := msg.WallItems(len(b.Items))
 			if n := len(a.cv.sel); n > 0 {
-				sub = fmt.Sprintf("%d of %d selected", n, len(b.Items))
+				sub = msg.WallSelected(n, len(b.Items))
 			}
 			ui.Text(c, sub).FontSize(12).TextColor(k.faint).SingleLine().Shrink(0)
 		})
@@ -369,10 +410,10 @@ func (a *app) toolbar(c *ui.Context, k colors, b *Board) {
 // that takes its place.
 func (a *app) wallButtons(c *ui.Context, k colors, b *Board) {
 	a.settingsButton(c, k)
-	if a.iconButton(c, "slideshow", icPresent, "Present Wall (P)", false, k).Clicked() {
+	if a.iconButton(c, "slideshow", icPresent, tip(msg.PresentWall(), "P"), false, k).Clicked() {
 		a.openViewer(a.boardMedia(b), 0, true)
 	}
-	if a.iconButton(c, "drawer", icDrawer, "Library (⇧⌘L)", a.set().Drawer, k).Clicked() {
+	if a.iconButton(c, "drawer", icDrawer, tip(msg.Library(), "⇧⌘L"), a.set().Drawer, k).Clicked() {
 		a.store.Settings.Drawer = !a.store.Settings.Drawer
 		a.store.save()
 	}
@@ -381,13 +422,13 @@ func (a *app) wallButtons(c *ui.Context, k colors, b *Board) {
 // cycleNames goes to the next mode of the items' names.
 func (a *app) cycleNames() {
 	s := &a.store.Settings
-	s.Names = (s.Names + 1) % NameMode(len(nameModeNames))
-	a.toast("Names: " + nameModeNames[s.Names])
+	s.Names = (s.Names + 1) % NameMode(len(nameModes))
+	a.toast(msg.NamesToast(s.Names.name()))
 	a.store.save()
 }
 
 func (a *app) settingsButton(c *ui.Context, k colors) {
-	b := a.iconButton(c, "settings", icSliders, "Options", a.settings, k)
+	b := a.iconButton(c, "settings", icSliders, msg.Options(), a.settings, k)
 	if b.Clicked() {
 		a.settings = !a.settings
 	}
@@ -395,7 +436,7 @@ func (a *app) settingsButton(c *ui.Context, k colors) {
 		s := &a.store.Settings
 		changed := false
 		ui.Column(c).Width(260).Padding(14).Gap(12).Children(func() {
-			ui.Text(c, "Options").FontWeight(650).FontSize(13)
+			ui.Text(c, msg.Options()).FontWeight(650).FontSize(13)
 			toggle := func(label string, v *bool) {
 				ui.Row(c).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, label).FontSize(12).Grow(1)
@@ -405,11 +446,12 @@ func (a *app) settingsButton(c *ui.Context, k colors) {
 				})
 			}
 			ui.Column(c).Gap(6).Children(func() {
-				ui.Text(c, "Names").FontSize(12).TextColor(k.muted)
+				ui.Text(c, msg.Names()).FontSize(12).TextColor(k.muted)
 				ui.Row(c).Padding(2).Gap(2).Radius(8).Background(k.hover).Children(func() {
-					for i, name := range nameModeNames {
+					for i, nm := range nameModes {
+						name := nm.name()
 						on := s.Names == NameMode(i)
-						seg := ui.ButtonBase(c.Key("names-"+name)).Grow(1).Padding(5, 0).Radius(6).Label("Names " + name)
+						seg := ui.ButtonBase(c.Key("names-"+name)).Grow(1).Padding(5, 0).Radius(6).Label(msg.Names() + " " + name)
 						if on {
 							seg.Background(k.raised).Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.2))
 						} else if seg.Hovered() {
@@ -430,19 +472,33 @@ func (a *app) settingsButton(c *ui.Context, k colors) {
 					}
 				})
 			})
-			toggle("Snap to other items", &s.Snap)
-			toggle("Play videos on the wall", &s.AutoPlay)
-			toggle("Ken Burns in slideshows", &s.KenBurns)
-			toggle("Light appearance", &s.Light)
+			toggle(msg.OptionSnap(), &s.Snap)
+			toggle(msg.OptionPlayVideos(), &s.AutoPlay)
+			toggle(msg.OptionKenBurns(), &s.KenBurns)
 			ui.Column(c).Gap(4).Children(func() {
 				ui.Row(c).Children(func() {
-					ui.Text(c, "Slideshow").FontSize(12).TextColor(k.muted).Grow(1)
+					ui.Text(c, msg.OptionSlideshow()).FontSize(12).TextColor(k.muted).Grow(1)
 					ui.Text(c, fmt.Sprintf("%.0fs", s.Interval)).FontSize(12).TextColor(k.faint)
 				})
-				if ui.Slider(c.Key("interval"), &s.Interval, 2, 15).Label("Slideshow").Changed() {
+				if ui.Slider(c.Key("interval"), &s.Interval, 2, 15).Label(msg.OptionSlideshow()).Changed() {
 					changed = true
 				}
 			})
+			ui.Divider(c)
+			more := ui.ButtonBase(c.Key("all-settings")).Padding(6, 8).Radius(7).Label(msg.AllSettings())
+			if more.Hovered() {
+				more.Background(k.hover)
+			}
+			more.Children(func() {
+				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, icGear).Size(14, 14).TextColor(k.muted)
+					ui.Text(c, msg.AllSettings()).FontSize(12).Grow(1)
+					ui.Text(c, "⌘,").FontSize(11).TextColor(k.faint)
+				})
+			})
+			if more.Clicked() {
+				a.settings, a.prefs = false, true
+			}
 		})
 		if changed {
 			a.store.save()
@@ -454,32 +510,33 @@ func (a *app) settingsButton(c *ui.Context, k colors) {
 
 func (a *app) commands() []command.Item {
 	items := []command.Item{
-		{ID: "add-folder", Title: "Add Folder…", Keywords: "open import library", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyO}},
-		{ID: "add-files", Title: "Add Files…", Keywords: "open import photos videos"},
-		{ID: "new-wall", Title: "New Wall", Keywords: "board create moodboard canvas", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyN}},
-		{ID: "slideshow", Title: "Present Wall", Keywords: "slideshow play", Shortcut: command.Shortcut{Key: ui.KeyP}},
-		{ID: "drawer", Title: "Toggle Library", Keywords: "drawer media browse", Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyL}},
-		{ID: "sidebar", Title: "Toggle Sidebar", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyBackslash}},
-		{ID: "fit", Title: "Zoom to Fit", Keywords: "view all", Shortcut: command.Shortcut{Mods: ui.Shift, Key: ui.Key1}},
-		{ID: "undo", Title: "Undo", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyZ}},
-		{ID: "redo", Title: "Redo", Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyZ}},
-		{ID: "snap", Title: "Toggle Snapping", Keywords: "guides align"},
-		{ID: "names", Title: "Names: Off, On Hover, Always", Keywords: "captions labels titles file names", Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Alt, Key: ui.KeyN}},
-		{ID: "clear-wall", Title: "Clear Wall", Keywords: "remove all empty"},
-		{ID: "theme", Title: "Toggle Light / Dark", Keywords: "appearance theme"},
-		{ID: "fullscreen", Title: "Toggle Full Screen", Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Ctrl, Key: ui.KeyF}},
-		{ID: "rescan", Title: "Rescan Library", Keywords: "refresh reload"},
+		{ID: "add-folder", Title: msg.AddFolder(), Keywords: "open import library", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyO}},
+		{ID: "add-files", Title: msg.AddFiles(), Keywords: "open import photos videos"},
+		{ID: "new-wall", Title: msg.NewWall(), Keywords: "board create moodboard canvas", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyN}},
+		{ID: "slideshow", Title: msg.PresentWall(), Keywords: "slideshow play", Shortcut: command.Shortcut{Key: ui.KeyP}},
+		{ID: "drawer", Title: msg.CmdToggleLibrary(), Keywords: "drawer media browse", Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyL}},
+		{ID: "sidebar", Title: msg.ToggleSidebar(), Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyBackslash}},
+		{ID: "fit", Title: msg.ZoomToFit(), Keywords: "view all", Shortcut: command.Shortcut{Mods: ui.Shift, Key: ui.Key1}},
+		{ID: "undo", Title: msg.Undo(), Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyZ}},
+		{ID: "redo", Title: msg.Redo(), Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyZ}},
+		{ID: "snap", Title: msg.CmdToggleSnapping(), Keywords: "guides align"},
+		{ID: "names", Title: msg.CmdNames(), Keywords: "captions labels titles file names", Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Alt, Key: ui.KeyN}},
+		{ID: "clear-wall", Title: msg.CmdClearWall(), Keywords: "remove all empty"},
+		{ID: "theme", Title: msg.CmdToggleTheme(), Keywords: "appearance theme"},
+		{ID: "fullscreen", Title: msg.CmdToggleFullScreen(), Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Ctrl, Key: ui.KeyF}},
+		{ID: "rescan", Title: msg.RescanLibrary(), Keywords: "refresh reload"},
+		{ID: "settings", Title: msg.SettingsTitle(), Keywords: "preferences options language appearance", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyComma}},
 	}
 	for _, g := range toolGroups {
 		for _, t := range g.tools {
-			items = append(items, command.Item{ID: "tool-" + string(t.tool), Title: t.name, Detail: "Arrange", Keywords: "arrange tidy " + g.name})
+			items = append(items, command.Item{ID: "tool-" + string(t.tool), Title: t.name(), Detail: msg.Arrange(), Keywords: "arrange tidy " + g.name()})
 		}
 	}
-	for i, n := range orderNames {
-		items = append(items, command.Item{ID: fmt.Sprint("order-", i), Title: "Order by " + n, Detail: "Arrange", Keywords: "sort arrange"})
+	for i, o := range orders {
+		items = append(items, command.Item{ID: fmt.Sprint("order-", i), Title: msg.OrderByItem(o.name()), Detail: msg.Arrange(), Keywords: "sort arrange"})
 	}
 	for _, b := range a.store.Boards {
-		items = append(items, command.Item{ID: "board-" + b.ID, Title: b.Name, Detail: "Wall · " + plural(len(b.Items), "item", "items"), Keywords: "wall board go"})
+		items = append(items, command.Item{ID: "board-" + b.ID, Title: b.Name, Detail: msg.WallDetail(len(b.Items)), Keywords: "wall board go"})
 	}
 	for _, r := range a.store.Roots {
 		items = append(items, command.Item{ID: "folder-" + r, Title: filepath.Base(r), Detail: r, Keywords: "folder library go"})
@@ -488,6 +545,7 @@ func (a *app) commands() []command.Item {
 }
 
 func (a *app) commandPalette(c *ui.Context) {
+	a.palette.Label, a.palette.Placeholder = msg.Commands(), msg.CommandsPlaceholder()
 	id, ok := command.Palette(c, &a.palette, a.commands())
 	if !ok {
 		return
@@ -530,10 +588,16 @@ func (a *app) run(id string) {
 			a.checkpoint(b)
 			b.Items = nil
 			a.cv.sel = map[string]bool{}
-			a.toast("Cleared the wall · ⌘Z to undo")
+			a.toast(msg.ClearedWall())
 		}
 	case "theme":
-		s.Light = !s.Light
+		if a.dark() {
+			s.Appearance = AppearanceLight
+		} else {
+			s.Appearance = AppearanceDark
+		}
+	case "settings":
+		a.prefs = true
 	case "fullscreen":
 		a.win.ToggleFullScreen()
 	case "rescan":
@@ -557,6 +621,9 @@ func (a *app) run(id string) {
 
 // shortcuts of the window; the wall's own keys are in canvasKeys.
 func (a *app) shortcuts(c *ui.Context) {
+	if c.Shortcut(ui.Cmd, ui.KeyComma) {
+		a.prefs = true
+	}
 	if c.Shortcut(ui.Cmd, ui.KeyK) {
 		a.palette.Open = !a.palette.Open
 	}
@@ -582,7 +649,7 @@ func (a *app) shortcuts(c *ui.Context) {
 		a.store.Settings.Drawer = true
 		a.search.Focus()
 	}
-	if a.viewer != nil || a.palette.Open || c.FocusTakesText() {
+	if a.viewer != nil || a.palette.Open || a.prefs || c.FocusTakesText() {
 		return
 	}
 	if c.Shortcut(0, ui.KeyP) {

@@ -1,0 +1,342 @@
+{
+  "@@locale": "en",
+  "sourceAll": "All Media",
+  "sourcePhotos": "Photos",
+  "sourceVideos": "Videos",
+  "sourceFavorites": "Favorites",
+  "sideWalls": "Walls",
+  "sideLibrary": "Library",
+  "sideFolders": "Folders",
+  "sideFoldersEmpty": "Add a folder of photos and videos",
+  "add": "Add…",
+  "rescan": "Rescan",
+  "removeFromLibrary": "Remove from Library",
+  "rename": "Rename",
+  "duplicateWall": "Duplicate Wall",
+  "deleteWall": "Delete Wall",
+  "scanning": "Scanning… {count} found",
+  "@scanning": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "rescanLibrary": "Rescan Library",
+  "toggleAppearance": "Toggle Appearance",
+  "commands": "Commands",
+  "commandsPlaceholder": "Type a command or search…",
+  "toggleSidebar": "Collapse or Expand Sidebar",
+  "wallDefaultName": "My Wall",
+  "wallNumbered": "Wall {n}",
+  "@wallNumbered": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "wallCopyName": "{name} copy",
+  "@wallCopyName": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "wallRenameTip": "Double-click to rename",
+  "wallItems": "{count, plural, one {# item} other {# items}}",
+  "wallSelected": "{selected} of {total} selected",
+  "@wallSelected": {
+    "placeholders": {
+      "selected": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "presentWall": "Present Wall",
+  "library": "Library",
+  "options": "Options",
+  "names": "Names",
+  "namesToast": "Names: {mode}",
+  "@namesToast": {
+    "placeholders": {
+      "mode": {
+        "type": "String"
+      }
+    }
+  },
+  "optionSnap": "Snap to other items",
+  "optionPlayVideos": "Play videos on the wall",
+  "optionKenBurns": "Ken Burns in slideshows",
+  "optionLight": "Light appearance",
+  "optionSlideshow": "Slideshow",
+  "language": "Language",
+  "languageSystem": "System",
+  "dialogAddTitle": "Add to Muro",
+  "dialogAddButton": "Add",
+  "dialogAddMessage": "Choose folders or files of photos and videos",
+  "dialogFilesTitle": "Add Photos & Videos",
+  "dialogFilesFilter": "Photos & Videos",
+  "wallEmptyTitle": "A blank wall",
+  "wallEmptyHint": "Drag photos and videos here from the library, or drop files from Finder.\nMove, resize, rotate and layer them freely.",
+  "itemLocked": "Locked",
+  "rotateKnobTip": "Drag to rotate · Shift snaps to 15° · Double-click straightens",
+  "open": "Open",
+  "bringToFront": "Bring to Front",
+  "bringForward": "Bring Forward",
+  "sendBackward": "Send Backward",
+  "sendToBack": "Send to Back",
+  "frame": "Frame",
+  "size": "Size",
+  "sizeSmall": "Small",
+  "sizeMedium": "Medium",
+  "sizeLarge": "Large",
+  "sizeHuge": "Huge",
+  "rotate": "Rotate",
+  "rotate90": "Rotate 90°",
+  "rotateRight": "90° Right",
+  "rotateLeft": "90° Left",
+  "straighten": "Straighten",
+  "flip": "Flip",
+  "flipHorizontally": "Flip Horizontally",
+  "lock": "Lock",
+  "unlock": "Unlock",
+  "duplicate": "Duplicate",
+  "favorite": "Favorite",
+  "unfavorite": "Unfavorite",
+  "revealInFinder": "Reveal in Finder",
+  "removeFromWall": "Remove from Wall",
+  "alignAndSpace": "Align & Space",
+  "tidyGrid": "Tidy into a Grid",
+  "undo": "Undo",
+  "redo": "Redo",
+  "snapTip": "Snap to Items (hold ⌘ to move freely)",
+  "zoomOut": "Zoom Out",
+  "zoomIn": "Zoom In",
+  "zoomTo100": "Zoom to 100%",
+  "zoomToFit": "Zoom to Fit",
+  "addMedia": "Add Media",
+  "addFiles": "Add Files…",
+  "addFolder": "Add Folder…",
+  "addFolderToLibrary": "Add Folder to Library…",
+  "paste": "Paste",
+  "arrange": "Arrange",
+  "arrangeTip": "Arrange & tidy",
+  "arrangeAll": "{count, plural, one {All # item} other {All # items}}",
+  "arrangeSelected": "{count, plural, one {# selected} other {# selected}}",
+  "orderBy": "Order by",
+  "orderByItem": "Order by {order}",
+  "@orderByItem": {
+    "placeholders": {
+      "order": {
+        "type": "String"
+      }
+    }
+  },
+  "arrangeHint": "Tools work on the selection, or on the whole wall when nothing is selected. ⌘Z undoes.",
+  "framePlain": "Plain",
+  "frameRounded": "Rounded",
+  "framePolaroid": "Polaroid",
+  "frameCircle": "Circle",
+  "frameFloating": "Floating",
+  "namesOff": "Off",
+  "namesHover": "On Hover",
+  "namesAlways": "Always",
+  "sortNewest": "Newest",
+  "sortOldest": "Oldest",
+  "sortName": "Name",
+  "sortSize": "Size",
+  "sortShuffle": "Shuffle",
+  "orderPlaced": "As Placed",
+  "orderName": "Name",
+  "orderDate": "Date",
+  "orderKind": "Type",
+  "orderSize": "File Size",
+  "orderColor": "Color",
+  "orderShuffle": "Shuffle",
+  "groupLayout": "Layout",
+  "groupTidy": "Tidy",
+  "groupAlign": "Align",
+  "toolGrid": "Grid",
+  "toolMasonry": "Masonry",
+  "toolRows": "Rows",
+  "toolLine": "Line",
+  "toolColumn": "Column",
+  "toolCircle": "Circle",
+  "toolFan": "Fan",
+  "toolPile": "Pile",
+  "toolScatter": "Scatter",
+  "toolSpread": "Spread Apart",
+  "toolTilt": "Tilt",
+  "toolSameWidth": "Same Width",
+  "toolSameHeight": "Same Height",
+  "toolSmaller": "Smaller",
+  "toolLarger": "Larger",
+  "alignLeft": "Left",
+  "alignCenter": "Center",
+  "alignRight": "Right",
+  "alignTop": "Top",
+  "alignMiddle": "Middle",
+  "alignBottom": "Bottom",
+  "distributeH": "Space Across",
+  "distributeV": "Space Down",
+  "librarySource": "Library source",
+  "sort": "Sort",
+  "closeLibrary": "Close Library",
+  "search": "Search",
+  "searchCount": "Search {count}",
+  "@searchCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "more": "More",
+  "addNotOnWall": "{count, plural, =0 {Everything Is on the Wall} one {Add # Item Not on the Wall} other {Add # Items Not on the Wall}}",
+  "addSelectedToWall": "{count, plural, one {Add # Selected to Wall} other {Add # Selected to Wall}}",
+  "clearSelection": "Clear Selection",
+  "playSlideshow": "Play Slideshow",
+  "clear": "Clear",
+  "addToWall": "Add to Wall",
+  "nothingMatches": "Nothing matches “{query}”",
+  "@nothingMatches": {
+    "placeholders": {
+      "query": {
+        "type": "String"
+      }
+    }
+  },
+  "libraryEmptyTitle": "Your library is empty",
+  "libraryEmptyHint": "Add folders of photos and videos,\nthen drag them onto the wall.",
+  "nothingHere": "Nothing here yet",
+  "onThisWall": "On this wall",
+  "addTo": "Add to",
+  "addedToWall": "{count, plural, one {Added # item to {wall}} other {Added # items to {wall}}}",
+  "@addedToWall": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "wall": {
+        "type": "String"
+      }
+    }
+  },
+  "newWall": "New Wall",
+  "openWithDefaultApp": "Open with Default App",
+  "copyPath": "Copy Path",
+  "copiedPath": "Copied path",
+  "cmdToggleLibrary": "Toggle Library",
+  "cmdToggleSnapping": "Toggle Snapping",
+  "cmdNames": "Names: Off, On Hover, Always",
+  "cmdClearWall": "Clear Wall",
+  "cmdToggleTheme": "Toggle Light / Dark",
+  "cmdToggleFullScreen": "Toggle Full Screen",
+  "cmdLanguage": "Language: {language}",
+  "@cmdLanguage": {
+    "placeholders": {
+      "language": {
+        "type": "String"
+      }
+    }
+  },
+  "wallDetail": "{count, plural, one {Wall · # item} other {Wall · # items}}",
+  "clearedWall": "Cleared the wall · ⌘Z to undo",
+  "viewerCounter": "{index} of {count}",
+  "@viewerCounter": {
+    "placeholders": {
+      "index": {
+        "type": "int"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "slideshow": "Slideshow",
+  "info": "Info",
+  "fullScreen": "Full Screen",
+  "close": "Close",
+  "cantShow": "Can’t show this file",
+  "cantPlay": "This video can’t play here",
+  "previous": "Previous",
+  "next": "Next",
+  "playPause": "Play / Pause",
+  "mute": "Mute",
+  "volume": "Volume",
+  "speed": "Speed",
+  "loop": "Loop",
+  "kindPhoto": "Photo",
+  "kindVideo": "Video",
+  "kindGIF": "Animated GIF",
+  "infoKind": "Kind",
+  "infoDimensions": "Dimensions",
+  "infoDuration": "Duration",
+  "infoSize": "Size",
+  "infoModified": "Modified",
+  "infoFolder": "Folder",
+  "infoOnWalls": "On Walls",
+  "reveal": "Reveal",
+  "openWith": "Open With…",
+  "menuFile": "File",
+  "menuWall": "Wall",
+  "menuView": "View",
+  "menuTidyGrid": "Tidy into Grid",
+  "menuTidyMasonry": "Tidy into Masonry",
+  "menuTidyRows": "Tidy into Rows",
+  "commandPalette": "Command Palette…",
+  "settings": "Settings…",
+  "settingsTitle": "Settings",
+  "settingsGeneral": "General",
+  "settingsWalls": "Walls",
+  "settingsLibrary": "Library",
+  "settingsAbout": "About",
+  "appearance": "Appearance",
+  "appearanceSystem": "System",
+  "appearanceLight": "Light",
+  "appearanceDark": "Dark",
+  "languageHint": "Muro follows the system language, and shows English where it isn't translated.",
+  "defaultFrame": "Frame for new items",
+  "optionGrid": "Show the dot grid",
+  "namesHint": "When the items on a wall show their file names.",
+  "viewing": "Viewer & Slideshow",
+  "secondsPerSlide": "Seconds per slide",
+  "seconds": "{n} s",
+  "@seconds": {
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "thumbCache": "Thumbnail cache",
+  "thumbCacheHint": "Thumbnails are made again when they are needed.",
+  "clearCache": "Clear Cache",
+  "cacheCleared": "Cleared the thumbnail cache",
+  "calculating": "Calculating…",
+  "videoTools": "Video tools",
+  "ffmpegOn": "FFmpeg is installed: Muro uses it for video posters and for videos macOS can't preview.",
+  "ffmpegOff": "Install FFmpeg (brew install ffmpeg) for videos macOS can't preview.",
+  "noFolders": "No folders yet. Add one to fill the library.",
+  "aboutTagline": "A native wall for your photos and videos.",
+  "aboutVersion": "Version {version}",
+  "@aboutVersion": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "aboutBuiltWith": "Made with MyGo's native UI. No web view.",
+  "sourceCode": "Source code",
+  "releaseNotes": "Release notes",
+  "expandSidebar": "Expand Sidebar",
+  "collapseSidebar": "Collapse Sidebar",
+  "done": "Done",
+  "allSettings": "All Settings…"
+}

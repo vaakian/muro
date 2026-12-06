@@ -11,6 +11,8 @@ go vet ./... && go tool mygo vet .  # vet, plus MyGo's native-UI lifetime checks
 gofmt -l .                          # must print nothing (CI fails otherwise)
 go run . /path/to/folder            # run the app, adding a folder
 go tool mygo build -platform darwin/universal   # build/darwin-universal/Muro.app + .dmg
+go tool mygo generate               # regenerate locales/catalog_gen.go after editing locales/*.json
+go tool mygo i18n check             # validate the catalogs
 ```
 
 The MyGo CLI is pinned as a Go tool in `go.mod`. Read the pinned source before using an API: `go list -m -f '{{.Dir}}' github.com/egoist/mygo`, then `ui/api_gen.go` (documented element API) and `ui/doc.go`. The repo ships MyGo agent skills in `.agents/skills/` (`mygo-maintenance`); follow them.
@@ -26,12 +28,15 @@ The UI is immediate mode: `app.view(c)` rebuilds the whole window every frame fr
 - **Arrange** (`arrange.go`): pure functions over `[]box`. `arrange(tool, boxes, gap, seed)` returns new boxes and keeps the group's center. Keep these pure and add tests for new tools.
 - **Drawer** (`drawer.go`): a virtualized masonry of `a.items` (library source + query + sort, see `refreshItems`). It drags `*dragMedia` onto the canvas, where `ui.Drop[*dragMedia]` places them.
 - **Viewer** (`viewer.go`): full-screen overlay over a `[]*Media` list.
+- **Settings and rail** (`settings.go`): the Settings sheet (`a.prefs`, `a.prefsTab`; ⌘,) and the sidebar folded to a rail (`Settings.Sidebar` false). Language changes go through `a.chooseLocale`, which calls `mygo.App.SetLocale` (nil in tests).
+- **Strings** (`locales/`): every user-visible string is a message in `locales/en.json` (the source) and `locales/zh-Hans.json`, in ICU MessageFormat (`{count, plural, one {# item} other {# items}}`; English needs a `one` case). Call the generated functions, imported as `msg "github.com/vaakian/muro/locales"`: `msg.WallItems(n)`. Never concatenate or `Sprintf` sentences; add a message with placeholders. Names of enums come from `name()` methods (`Frame`, `NameMode`, `Sort`, `Order`, `Appearance`), and lists that loop over them (`frames`, `nameModes`, ...) keep menus in order. Tooltips with keys use `tip(label, keys)`. Dates go through `i18n.FormatDate`.
 
 ## Rules that bit us
 
 - **Holding a press**: use `holding(e)` (`PressedButton`), not `Pressed()`, for drags, handles and the marquee. `Pressed()` turns false as soon as a fast pointer leaves the element, which dropped the resize and rotate handles mid-gesture.
 - **Fast clicks**: a press and release can land in one frame, so `Pressed()` is never seen. Selection also reacts to `Clicked()`; `canvas.lastPress` stops it from applying twice.
 - **No motion after direct manipulation**: items and overlays animate position and size only while `cv.animating()`. Call `a.animate()` before discrete edits (arrange, undo/redo, menu edits). Never animate after a pointer drag, and don't lift, scale or raise items while dragging: it makes them jitter on release.
+- **Transitions**: an `ElementTransition` that names none of `Position`, `Size`, `Colors` and `Shadows` animates all of them. A transition meant for an enter/exit motion or a color fade must name `Colors: true`, or the element trails the pointer during drags.
 - **Undo**: call `a.checkpoint(b)` once before every change to `b.Items`. Direct-manipulation ops checkpoint when they start.
 - **Focus**: the canvas stage is focusable, and a focused element takes Return. Check keys with both `c.Shortcut` and `stage.Shortcut` where that matters (see `canvasKeys`). Wall keys are ignored while `c.FocusTakesText()`.
 - **Keys and identity**: give stateful elements stable keys (`c.Key(...)`). Items are keyed by `Placement.UID`, not `MediaID`, because the same media can appear twice.
@@ -40,8 +45,8 @@ The UI is immediate mode: `app.view(c)` rebuilds the whole window every frame fr
 
 ## Testing and verification
 
-- Add or extend tests in `main_test.go`. Tests build an app with `newTestApp(t)` (four generated JPEGs) and drive the real view with `ui.NewTester(a.view, w, h)`. Use `Press/Move/Release`, `Key` and `Frame`. Compute item screen positions from the camera (`a.cams[b.ID]`, `a.cv.stageBounds`): `Find(label)` may hit the drawer tile of the same name.
-- For visual checks, build with `-tags e2e` (links `plugins/automation`), run with `MYGO_AUTOMATION=/tmp/app.sock`, and drive it with the `mygo-automation` CLI (`open`, `snapshot -i`, `press`, `click x y`, `pointer down/move/up`, `key`, `screenshot`). Use a throwaway `HOME=/tmp/...` so you don't touch the user's library. Never put personal media in screenshots committed to the repo.
+- Add or extend tests in `main_test.go`. Tests build an app with `newTestApp(t)` (four generated JPEGs) and drive the real view with `ui.NewTester(a.view, w, h)`. Use `Press/Move/Release`, `Key` and `Frame`. Tests see English (the source language) unless they use `msg.In(tag)`. Compute item screen positions from the camera (`a.cams[b.ID]`, `a.cv.stageBounds`): `Find(label)` may hit the drawer tile of the same name.
+- For visual checks, build with `-tags e2e` (links `plugins/automation`), run with `MYGO_AUTOMATION=/tmp/app.sock`, and drive it with the `mygo-automation` CLI (`open`, `snapshot -i`, `press`, `click x y`, `pointer down/move/up`, `key`, `screenshot`). Use a throwaway `HOME=/tmp/...` so you don't touch the user's library. Never put personal media in screenshots committed to the repo. README screenshots are whole windows with their rounded corners and shadow on a transparent background: `screencapture -l <CGWindowID> -x out.png` (find the ID with `CGWindowListCopyWindowInfo` by owner name), then `sips -Z 1600`.
 
 ## Conventions
 

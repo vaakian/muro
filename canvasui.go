@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	msg "github.com/vaakian/muro/locales"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -9,7 +10,7 @@ import (
 
 // toolGroup is a group of the arrange panel.
 type toolGroup struct {
-	name  string
+	name  func() string
 	tools []toolInfo
 	// min is how many items the tools want chosen, 0 for any.
 	min int
@@ -17,40 +18,40 @@ type toolGroup struct {
 
 type toolInfo struct {
 	tool Tool
-	name string
+	name func() string
 	ic   *ui.SVG
 }
 
 var toolGroups = []toolGroup{
-	{name: "Layout", tools: []toolInfo{
-		{ToolGrid, "Grid", icGrid},
-		{ToolMasonry, "Masonry", icMasonry},
-		{ToolRows, "Rows", icRows},
-		{ToolRow, "Line", icRow},
-		{ToolColumn, "Column", icColumn},
-		{ToolCircle, "Circle", icCircle},
-		{ToolFan, "Fan", icFan},
-		{ToolStack, "Pile", icPile},
-		{ToolScatter, "Scatter", icScatter},
+	{name: msg.GroupLayout, tools: []toolInfo{
+		{ToolGrid, msg.ToolGrid, icGrid},
+		{ToolMasonry, msg.ToolMasonry, icMasonry},
+		{ToolRows, msg.ToolRows, icRows},
+		{ToolRow, msg.ToolLine, icRow},
+		{ToolColumn, msg.ToolColumn, icColumn},
+		{ToolCircle, msg.ToolCircle, icCircle},
+		{ToolFan, msg.ToolFan, icFan},
+		{ToolStack, msg.ToolPile, icPile},
+		{ToolScatter, msg.ToolScatter, icScatter},
 	}},
-	{name: "Tidy", tools: []toolInfo{
-		{ToolUnoverlap, "Spread Apart", icSpread},
-		{ToolStraighten, "Straighten", icStraighten},
-		{ToolTilt, "Tilt", icTilt},
-		{ToolSameWidth, "Same Width", icSameW},
-		{ToolSameHeight, "Same Height", icSameH},
-		{ToolSmaller, "Smaller", icSmaller},
-		{ToolLarger, "Larger", icLarger},
+	{name: msg.GroupTidy, tools: []toolInfo{
+		{ToolUnoverlap, msg.ToolSpread, icSpread},
+		{ToolStraighten, msg.Straighten, icStraighten},
+		{ToolTilt, msg.ToolTilt, icTilt},
+		{ToolSameWidth, msg.ToolSameWidth, icSameW},
+		{ToolSameHeight, msg.ToolSameHeight, icSameH},
+		{ToolSmaller, msg.ToolSmaller, icSmaller},
+		{ToolLarger, msg.ToolLarger, icLarger},
 	}},
-	{name: "Align", min: 2, tools: []toolInfo{
-		{ToolAlignLeft, "Left", icAlignL},
-		{ToolAlignCenter, "Center", icAlignC},
-		{ToolAlignRight, "Right", icAlignR},
-		{ToolAlignTop, "Top", icAlignT},
-		{ToolAlignMiddle, "Middle", icAlignM},
-		{ToolAlignBottom, "Bottom", icAlignB},
-		{ToolDistributeH, "Space Across", icDistH},
-		{ToolDistributeV, "Space Down", icDistV},
+	{name: msg.GroupAlign, min: 2, tools: []toolInfo{
+		{ToolAlignLeft, msg.AlignLeft, icAlignL},
+		{ToolAlignCenter, msg.AlignCenter, icAlignC},
+		{ToolAlignRight, msg.AlignRight, icAlignR},
+		{ToolAlignTop, msg.AlignTop, icAlignT},
+		{ToolAlignMiddle, msg.AlignMiddle, icAlignM},
+		{ToolAlignBottom, msg.AlignBottom, icAlignB},
+		{ToolDistributeH, msg.DistributeH, icDistH},
+		{ToolDistributeV, msg.DistributeV, icDistV},
 	}},
 }
 
@@ -85,7 +86,7 @@ func (a *app) selectionToolbar(c *ui.Context, k colors, b *Board) {
 		bar := pill(c, "selbar", k)
 		bar.Transition(ui.ElementTransition{Enter: &ui.Motion{Opacity: 0, Y: -8}, Exit: &ui.Motion{Opacity: 0, Y: -8}, Animation: &ui.Snappy})
 		bar.Children(func() {
-			label := fmt.Sprintf("%d items", n)
+			label := msg.WallItems(n)
 			if n == 1 {
 				if m := a.itemMedia(items[0]); m != nil {
 					label = trimExt(m.Name)
@@ -93,25 +94,26 @@ func (a *app) selectionToolbar(c *ui.Context, k colors, b *Board) {
 			}
 			ui.Text(c, label).FontSize(12).FontWeight(600).TextColor(k.muted).SingleLine().MaxWidth(160).Padding(0, 8)
 			divider(c, k)
-			if a.iconButton(c, "sel-front", icFront, "Bring to Front (⌘])", false, k).Clicked() {
+			if a.iconButton(c, "sel-front", icFront, tip(msg.BringToFront(), "⌘]"), false, k).Clicked() {
 				a.layer(b, 2)
 			}
-			if a.iconButton(c, "sel-back", icBack, "Send to Back (⌘[)", false, k).Clicked() {
+			if a.iconButton(c, "sel-back", icBack, tip(msg.SendToBack(), "⌘["), false, k).Clicked() {
 				a.layer(b, -2)
 			}
 			divider(c, k)
-			if a.iconButton(c, "sel-rotate", icRotate, "Rotate 90° (R turns by 15°)", false, k).Clicked() {
+			if a.iconButton(c, "sel-rotate", icRotate, msg.Rotate90(), false, k).Clicked() {
 				a.edit(b, func(q *Placement, _ *Media) { q.Rot = normDeg(q.Rot + 90) })
 			}
-			if a.iconButton(c, "sel-straight", icStraighten, "Straighten", false, k).Clicked() {
+			if a.iconButton(c, "sel-straight", icStraighten, msg.Straighten(), false, k).Clicked() {
 				a.edit(b, func(q *Placement, _ *Media) { q.Rot = 0 })
 			}
-			if a.iconButton(c, "sel-flip", icFlip, "Flip (H)", false, k).Clicked() {
+			if a.iconButton(c, "sel-flip", icFlip, tip(msg.Flip(), "H"), false, k).Clicked() {
 				a.edit(b, func(q *Placement, _ *Media) { q.Flip = !q.Flip })
 			}
-			fr := a.iconButton(c, "sel-frame", icFrame, "Frame (⌥1–5)", false, k)
+			fr := a.iconButton(c, "sel-frame", icFrame, tip(msg.Frame(), "⌥1–5"), false, k)
 			fr.Menu(func(mn *ui.Menu) {
-				for i, name := range frameNames {
+				for i, f := range frames {
+					name := f.name()
 					if mn.Item(name).Checked(frame == Frame(i)).Shortcut(ui.Alt, ui.Key1+ui.Key(i)).Chosen() {
 						a.edit(b, func(q *Placement, _ *Media) { q.Frame = Frame(i) })
 					}
@@ -119,39 +121,39 @@ func (a *app) selectionToolbar(c *ui.Context, k colors, b *Board) {
 			})
 			if n >= 2 {
 				divider(c, k)
-				al := a.iconButton(c, "sel-align", icAlignL, "Align & Space", false, k)
+				al := a.iconButton(c, "sel-align", icAlignL, msg.AlignAndSpace(), false, k)
 				al.Menu(func(mn *ui.Menu) {
 					for _, t := range toolGroups[2].tools {
 						if (t.tool == ToolDistributeH || t.tool == ToolDistributeV) && n < 3 {
 							continue
 						}
-						if mn.Item(t.name).Chosen() {
+						if mn.Item(t.name()).Chosen() {
 							a.applyTool(b, t.tool)
 						}
 					}
 				})
-				if a.iconButton(c, "sel-tidy", icGrid, "Tidy into a Grid", false, k).Clicked() {
+				if a.iconButton(c, "sel-tidy", icGrid, msg.TidyGrid(), false, k).Clicked() {
 					a.applyTool(b, ToolGrid)
 				}
 			}
 			divider(c, k)
-			lic, ltip := icLock, "Lock (⌘L)"
+			lic, ltip := icLock, tip(msg.Lock(), "⌘L")
 			if allLocked {
-				lic, ltip = icUnlock, "Unlock (⌘L)"
+				lic, ltip = icUnlock, tip(msg.Unlock(), "⌘L")
 			}
 			if a.iconButton(c, "sel-lock", lic, ltip, allLocked, k).Clicked() {
 				a.edit(b, func(q *Placement, _ *Media) { q.Locked = !allLocked })
 			}
-			if a.iconButton(c, "sel-dup", icCopy, "Duplicate (⌘D)", false, k).Clicked() {
+			if a.iconButton(c, "sel-dup", icCopy, tip(msg.Duplicate(), "⌘D"), false, k).Clicked() {
 				a.duplicateSelected(b)
 			}
 			if n == 1 {
-				if a.iconButton(c, "sel-open", icExpand, "Open (Return)", false, k).Clicked() {
+				if a.iconButton(c, "sel-open", icExpand, tip(msg.Open(), "↩"), false, k).Clicked() {
 					list := a.boardMedia(b)
 					a.openViewer(list, indexIn(list, items[0].MediaID), false)
 				}
 			}
-			if a.iconButton(c, "sel-del", icTrash, "Remove from Wall (⌫)", false, k).Clicked() {
+			if a.iconButton(c, "sel-del", icTrash, tip(msg.RemoveFromWall(), "⌫"), false, k).Clicked() {
 				a.deleteSelected(b)
 			}
 		})
@@ -166,14 +168,14 @@ func (a *app) canvasToolbar(c *ui.Context, k colors, b *Board, cm *camera) {
 	_ = cv
 	ui.Row(c.Key("cbar-wrap")).Absolute().Bottom(16).Left(0).Right(0).Justify(ui.Center).PassThrough().Children(func() {
 		pill(c, "cbar", k).Children(func() {
-			u := a.iconButton(c, "undo", icUndo, "Undo (⌘Z)", false, k)
+			u := a.iconButton(c, "undo", icUndo, tip(msg.Undo(), "⌘Z"), false, k)
 			if !a.canUndo(b) {
 				u.Disabled(true).Opacity(0.4)
 			}
 			if u.Clicked() {
 				a.undo(b)
 			}
-			r := a.iconButton(c, "redo", icRedo, "Redo (⇧⌘Z)", false, k)
+			r := a.iconButton(c, "redo", icRedo, tip(msg.Redo(), "⇧⌘Z"), false, k)
 			if !a.canRedo(b) {
 				r.Disabled(true).Opacity(0.4)
 			}
@@ -182,15 +184,15 @@ func (a *app) canvasToolbar(c *ui.Context, k colors, b *Board, cm *camera) {
 			}
 			divider(c, k)
 			a.arrangeButton(c, k, b)
-			if a.iconButton(c, "snap", icMagnet, "Snap to Items (hold ⌘ to move freely)", a.set().Snap, k).Clicked() {
+			if a.iconButton(c, "snap", icMagnet, msg.SnapTip(), a.set().Snap, k).Clicked() {
 				a.store.Settings.Snap = !a.store.Settings.Snap
 				a.store.save()
 			}
 			divider(c, k)
-			if a.iconButton(c, "zoom-out", icZoomOut, "Zoom Out (−)", false, k).Clicked() {
+			if a.iconButton(c, "zoom-out", icZoomOut, tip(msg.ZoomOut(), "−"), false, k).Clicked() {
 				cm.zoomAt(0.8, sb.W/2, (sb.H-56)/2)
 			}
-			z := ui.ButtonBase(c.Key("zoom-level")).Padding(4, 6).Radius(7).Label("Zoom to 100%").Tooltip("Zoom to 100% (⌘0)").Width(52).Center()
+			z := ui.ButtonBase(c.Key("zoom-level")).Padding(4, 6).Radius(7).Label(msg.ZoomTo100()).Tooltip(tip(msg.ZoomTo100(), "⌘0")).Width(52).Center()
 			if z.Hovered() {
 				z.Background(k.hover)
 			}
@@ -200,23 +202,23 @@ func (a *app) canvasToolbar(c *ui.Context, k colors, b *Board, cm *camera) {
 			if z.Clicked() {
 				cm.zoomAt(1/cm.zoom, sb.W/2, (sb.H-56)/2)
 			}
-			if a.iconButton(c, "zoom-in", icZoomIn, "Zoom In (+)", false, k).Clicked() {
+			if a.iconButton(c, "zoom-in", icZoomIn, tip(msg.ZoomIn(), "+"), false, k).Clicked() {
 				cm.zoomAt(1.25, sb.W/2, (sb.H-56)/2)
 			}
-			if a.iconButton(c, "fit", icFit, "Zoom to Fit (⇧1)", false, k).Clicked() {
+			if a.iconButton(c, "fit", icFit, tip(msg.ZoomToFit(), "⇧1"), false, k).Clicked() {
 				a.flyFit(b, cm, nil)
 			}
 			divider(c, k)
-			add := a.iconButton(c, "add", icPlus, "Add Media", false, k)
+			add := a.iconButton(c, "add", icPlus, msg.AddMedia(), false, k)
 			add.Menu(func(mn *ui.Menu) {
-				if mn.Item("Add Files…").Chosen() {
+				if mn.Item(msg.AddFiles()).Chosen() {
 					a.chooseFiles()
 				}
-				if mn.Item("Add Folder to Library…").Chosen() {
+				if mn.Item(msg.AddFolderToLibrary()).Chosen() {
 					a.chooseFolders()
 				}
 				mn.Separator()
-				if mn.Item("Paste").Shortcut(ui.Cmd, ui.KeyV).Disabled(len(a.cv.clip) == 0).Chosen() {
+				if mn.Item(msg.Paste()).Shortcut(ui.Cmd, ui.KeyV).Disabled(len(a.cv.clip) == 0).Chosen() {
 					a.paste(b)
 				}
 			})
@@ -227,7 +229,7 @@ func (a *app) canvasToolbar(c *ui.Context, k colors, b *Board, cm *camera) {
 // arrangeButton opens the panel of arranging tools.
 func (a *app) arrangeButton(c *ui.Context, k colors, b *Board) {
 	cv := a.cv
-	btn := ui.ButtonBase(c.Key("arrange")).Padding(5, 10, 5, 8).Radius(7).Gap(6).AlignItems(ui.Center).Label("Arrange").Tooltip("Arrange & tidy")
+	btn := ui.ButtonBase(c.Key("arrange")).Padding(5, 10, 5, 8).Radius(7).Gap(6).AlignItems(ui.Center).Label(msg.Arrange()).Tooltip(msg.ArrangeTip())
 	switch {
 	case cv.arrangeOpen:
 		btn.Background(k.accentSoft)
@@ -240,7 +242,7 @@ func (a *app) arrangeButton(c *ui.Context, k colors, b *Board) {
 			col = k.accent
 		}
 		ui.Icon(c, icWand).Size(16, 16).TextColor(col)
-		ui.Text(c, "Arrange").FontSize(13).FontWeight(550).TextColor(col)
+		ui.Text(c, msg.Arrange()).FontSize(13).FontWeight(550).TextColor(col)
 	})
 	if btn.Clicked() {
 		cv.arrangeOpen = !cv.arrangeOpen
@@ -249,23 +251,24 @@ func (a *app) arrangeButton(c *ui.Context, k colors, b *Board) {
 		n := len(cv.sel)
 		ui.Column(c).Width(340).Padding(14).Gap(12).Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "Arrange").FontWeight(650).FontSize(14).Grow(1)
-				who := fmt.Sprintf("All %d items", len(b.Items))
+				ui.Text(c, msg.Arrange()).FontWeight(650).FontSize(14).Grow(1)
+				who := msg.ArrangeAll(len(b.Items))
 				if n >= 2 {
-					who = fmt.Sprintf("%d selected", n)
+					who = msg.ArrangeSelected(n)
 				}
 				ui.Text(c, who).FontSize(12).TextColor(k.faint)
 			})
 			// The order the layouts put the items in.
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c, "Order by").FontSize(12).TextColor(k.muted)
-				ob := ui.ButtonBase(c.Key("order")).Padding(4, 10).Radius(7).Background(k.hover).Gap(6).AlignItems(ui.Center).Label("Order by")
+				ui.Text(c, msg.OrderBy()).FontSize(12).TextColor(k.muted)
+				ob := ui.ButtonBase(c.Key("order")).Padding(4, 10).Radius(7).Background(k.hover).Gap(6).AlignItems(ui.Center).Label(msg.OrderBy())
 				ob.Children(func() {
-					ui.Text(c, orderNames[a.set().Order]).FontSize(12).FontWeight(600)
+					ui.Text(c, orders[a.set().Order].name()).FontSize(12).FontWeight(600)
 					ui.Text(c, "▾").FontSize(10).TextColor(k.faint)
 				})
 				ob.Menu(func(mn *ui.Menu) {
-					for i, name := range orderNames {
+					for i, o := range orders {
+						name := o.name()
 						if mn.Item(name).Checked(a.set().Order == Order(i)).Chosen() {
 							a.store.Settings.Order = Order(i)
 							a.store.save()
@@ -278,7 +281,7 @@ func (a *app) arrangeButton(c *ui.Context, k colors, b *Board) {
 					continue
 				}
 				ui.Column(c).Gap(6).Children(func() {
-					ui.Text(c, g.name).FontSize(11).FontWeight(600).TextColor(k.faint).LetterSpacing(0.4)
+					ui.Text(c, g.name()).FontSize(11).FontWeight(600).TextColor(k.faint).LetterSpacing(0.4)
 					ui.Row(c).Wrap().Gap(4).Children(func() {
 						for _, t := range g.tools {
 							if (t.tool == ToolDistributeH || t.tool == ToolDistributeV) && n < 3 {
@@ -289,7 +292,7 @@ func (a *app) arrangeButton(c *ui.Context, k colors, b *Board) {
 					})
 				})
 			}
-			ui.Text(c, "Tools work on the selection, or on the whole wall when nothing is selected. ⌘Z undoes.").
+			ui.Text(c, msg.ArrangeHint()).
 				FontSize(11).TextColor(k.faint).LineHeight(1.4)
 		})
 	})
@@ -297,7 +300,7 @@ func (a *app) arrangeButton(c *ui.Context, k colors, b *Board) {
 
 func (a *app) toolTile(c *ui.Context, k colors, b *Board, t toolInfo) {
 	tile := ui.ButtonBase(c.Key("tool-"+string(t.tool))).Width(74).Padding(8, 2, 6, 2).Radius(8).Gap(5).
-		Column().AlignItems(ui.Center).Label(t.name)
+		Column().AlignItems(ui.Center).Label(t.name())
 	switch {
 	case tile.Pressed():
 		tile.Background(k.accentSoft)
@@ -311,7 +314,7 @@ func (a *app) toolTile(c *ui.Context, k colors, b *Board, t toolInfo) {
 			col = k.text
 		}
 		ui.Icon(c, t.ic).Size(20, 20).TextColor(col)
-		ui.Text(c, t.name).FontSize(11).TextColor(col).SingleLine()
+		ui.Text(c, t.name()).FontSize(11).TextColor(col).SingleLine()
 	})
 	if tile.Clicked() {
 		a.applyTool(b, t.tool)
@@ -328,3 +331,6 @@ func b2f(b bool, yes, no float32) float32 {
 	}
 	return no
 }
+
+// tip is a tooltip naming an action and its keys.
+func tip(label, keys string) string { return label + " (" + keys + ")" }

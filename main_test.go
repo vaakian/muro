@@ -327,3 +327,51 @@ func TestResizeKeepsAnchor(t *testing.T) {
 	}
 	a.cv.resize = nil
 }
+
+// A corner dragged faster than it can follow keeps resizing, and an item
+// let go after a drag stays exactly where it was dropped.
+func TestFastHandles(t *testing.T) {
+	a, found := newTestApp(t)
+	b := a.board()
+	a.place(b, []string{found[0].ID}, ui.Point{})
+	tt := ui.NewTester(a.view, 1400, 900)
+	tt.Frame()
+	tt.Frame()
+	p := &b.Items[0]
+	cm, sb := a.cams[b.ID], a.cv.stageBounds
+	screen := func(q ui.Point) (float32, float32) { return sb.X + q.X*cm.zoom + cm.tx, sb.Y + q.Y*cm.zoom + cm.ty }
+	w0 := p.W
+	x, y := screen(corners(p.box(a.itemMedia(p)))[2])
+	tt.Press(x, y)
+	tt.Frame()
+	tt.Move(x+250, y+250) // far off the handle in one move
+	tt.Frame()
+	tt.Move(x+300, y+300)
+	tt.Frame()
+	if a.cv.resize == nil {
+		t.Fatal("the resize let go as the pointer left the handle")
+	}
+	tt.Release(x+300, y+300)
+	tt.Frame()
+	if p.W < w0+250/cm.zoom {
+		t.Fatalf("width %v from %v", p.W, w0)
+	}
+
+	// Drag the item fast, then let go: no glide after.
+	bx := p.box(a.itemMedia(p))
+	x, y = screen(ui.Point{X: bx.cx(), Y: bx.cy()})
+	tt.Press(x, y)
+	tt.Frame()
+	tt.Move(x+200, y)
+	tt.Frame()
+	tt.Move(x+400, y+40)
+	tt.Frame()
+	tt.Release(x+400, y+40)
+	tt.Frame()
+	if a.cv.drag != nil {
+		t.Fatal("the drag did not end")
+	}
+	if a.cv.animating() {
+		t.Fatal("a drag made the items glide")
+	}
+}

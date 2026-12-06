@@ -361,15 +361,29 @@ func (a *app) toolbar(c *ui.Context, k colors, b *Board) {
 			ui.Text(c, sub).FontSize(12).TextColor(k.faint).SingleLine().Shrink(0)
 		})
 		ui.Spacer(c)
-		a.settingsButton(c, k)
-		if a.iconButton(c, "slideshow", icPresent, "Present Wall (P)", false, k).Clicked() {
-			a.openViewer(a.boardMedia(b), 0, true)
-		}
-		if a.iconButton(c, "drawer", icDrawer, "Library (⇧⌘L)", a.set().Drawer, k).Clicked() {
-			a.store.Settings.Drawer = !a.store.Settings.Drawer
-			a.store.save()
-		}
+		a.wallButtons(c, k, b)
 	})
+}
+
+// wallButtons are the buttons of the title bar, or of the floating bar
+// that takes its place.
+func (a *app) wallButtons(c *ui.Context, k colors, b *Board) {
+	a.settingsButton(c, k)
+	if a.iconButton(c, "slideshow", icPresent, "Present Wall (P)", false, k).Clicked() {
+		a.openViewer(a.boardMedia(b), 0, true)
+	}
+	if a.iconButton(c, "drawer", icDrawer, "Library (⇧⌘L)", a.set().Drawer, k).Clicked() {
+		a.store.Settings.Drawer = !a.store.Settings.Drawer
+		a.store.save()
+	}
+}
+
+// cycleNames goes to the next mode of the items' names.
+func (a *app) cycleNames() {
+	s := &a.store.Settings
+	s.Names = (s.Names + 1) % NameMode(len(nameModeNames))
+	a.toast("Names: " + nameModeNames[s.Names])
+	a.store.save()
 }
 
 func (a *app) settingsButton(c *ui.Context, k colors) {
@@ -390,6 +404,32 @@ func (a *app) settingsButton(c *ui.Context, k colors) {
 					}
 				})
 			}
+			ui.Column(c).Gap(6).Children(func() {
+				ui.Text(c, "Names").FontSize(12).TextColor(k.muted)
+				ui.Row(c).Padding(2).Gap(2).Radius(8).Background(k.hover).Children(func() {
+					for i, name := range nameModeNames {
+						on := s.Names == NameMode(i)
+						seg := ui.ButtonBase(c.Key("names-"+name)).Grow(1).Padding(5, 0).Radius(6).Label("Names " + name)
+						if on {
+							seg.Background(k.raised).Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.2))
+						} else if seg.Hovered() {
+							seg.Background(k.hover)
+						}
+						seg.Children(func() {
+							t := ui.Text(c, name).FontSize(12)
+							if on {
+								t.FontWeight(600)
+							} else {
+								t.TextColor(k.muted)
+							}
+						})
+						if seg.Clicked() {
+							s.Names = NameMode(i)
+							changed = true
+						}
+					}
+				})
+			})
 			toggle("Snap to other items", &s.Snap)
 			toggle("Play videos on the wall", &s.AutoPlay)
 			toggle("Ken Burns in slideshows", &s.KenBurns)
@@ -424,6 +464,7 @@ func (a *app) commands() []command.Item {
 		{ID: "undo", Title: "Undo", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyZ}},
 		{ID: "redo", Title: "Redo", Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyZ}},
 		{ID: "snap", Title: "Toggle Snapping", Keywords: "guides align"},
+		{ID: "names", Title: "Names: Off, On Hover, Always", Keywords: "captions labels titles file names", Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Alt, Key: ui.KeyN}},
 		{ID: "clear-wall", Title: "Clear Wall", Keywords: "remove all empty"},
 		{ID: "theme", Title: "Toggle Light / Dark", Keywords: "appearance theme"},
 		{ID: "fullscreen", Title: "Toggle Full Screen", Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Ctrl, Key: ui.KeyF}},
@@ -482,6 +523,8 @@ func (a *app) run(id string) {
 		a.redo(b)
 	case "snap":
 		s.Snap = !s.Snap
+	case "names":
+		a.cycleNames()
 	case "clear-wall":
 		if len(b.Items) > 0 {
 			a.checkpoint(b)
@@ -531,6 +574,9 @@ func (a *app) shortcuts(c *ui.Context) {
 	}
 	if c.Shortcut(ui.Cmd|ui.Ctrl, ui.KeyF) {
 		a.win.ToggleFullScreen()
+	}
+	if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyN) {
+		a.run("names")
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyF) {
 		a.store.Settings.Drawer = true

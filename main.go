@@ -108,6 +108,7 @@ func (a *app) menu() *mygo.Menu {
 		{Label: "View", Submenu: []*mygo.MenuItem{
 			{Label: "Toggle Sidebar", Click: do("sidebar")},
 			{Label: "Toggle Library", Accelerator: "CmdOrCtrl+Shift+L", Click: do("drawer")},
+			{Label: "Names: Off / On Hover / Always", Accelerator: "CmdOrCtrl+Alt+N", Click: do("names")},
 			{Label: "Toggle Light / Dark", Click: do("theme")},
 			{Label: "Command Palette…", Click: func(*mygo.MenuItem, *mygo.Window) {
 				a.win.Update(func() { a.palette.Open = true })

@@ -235,7 +235,24 @@ type Settings struct {
 	Order      Order   `json:"order"`
 	Snap       bool    `json:"snap"`
 	DrawerW    float64 `json:"drawerW"`
+	// Names is when the items of a wall show their names.
+	Names NameMode `json:"names"`
 }
+
+// NameMode is when an item on a wall shows its name.
+type NameMode int
+
+const (
+	NamesOff NameMode = iota
+	// NamesHover shows an item's name over its picture while the pointer
+	// is on it.
+	NamesHover
+	// NamesAlways shows every name: in a polaroid's strip, else over the
+	// foot of the picture, without a border.
+	NamesAlways
+)
+
+var nameModeNames = []string{"Off", "On Hover", "Always"}
 
 // Sort orders the media of a view.
 type Sort int

@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"sort"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -62,13 +63,18 @@ type canvas struct {
 	pan     *ui.Point // where a pan by the pointer last was
 	guides  []guide
 	ptr     ui.Point // the pointer on the canvas, in screen DIPs
-	pressed bool     // an item or a handle is pressed this frame
+	ptrIn   bool
+	pressed bool // an item or a handle is pressed this frame
 	// lastPress is the item a press began on, for Clicked to tell a click
 	// whose press no frame saw.
 	lastPress string
 
 	hist map[string]*history
 	clip []Placement
+
+	// animUntil is when the items stop gliding to the places an edit gave
+	// them; edits by the pointer never glide.
+	animUntil time.Time
 
 	arrangeOpen bool
 	seed        uint64
@@ -114,6 +120,12 @@ type history struct {
 	undo, redo [][]Placement
 }
 
+// animate lets the items glide to where the edit about to happen puts
+// them.
+func (a *app) animate() { a.cv.animUntil = time.Now().Add(700 * time.Millisecond) }
+
+func (cv *canvas) animating() bool { return time.Now().Before(cv.animUntil) }
+
 func newCanvas() *canvas {
 	return &canvas{sel: map[string]bool{}, hist: map[string]*history{}, seed: rand.Uint64()}
 }
@@ -136,6 +148,7 @@ func (a *app) checkpoint(b *Board) {
 
 func (a *app) undo(b *Board) {
 	h := a.cv.hist[b.ID]
+	a.animate()
 	if h == nil || len(h.undo) == 0 {
 		return
 	}
@@ -148,6 +161,7 @@ func (a *app) undo(b *Board) {
 
 func (a *app) redo(b *Board) {
 	h := a.cv.hist[b.ID]
+	a.animate()
 	if h == nil || len(h.redo) == 0 {
 		return
 	}
@@ -462,6 +476,7 @@ func (a *app) edit(b *Board, fn func(p *Placement, m *Media)) {
 		return
 	}
 	a.checkpoint(b)
+	a.animate()
 	for _, p := range items {
 		fn(p, a.itemMedia(p))
 	}
@@ -492,6 +507,7 @@ func (a *app) applyTool(b *Board, tool Tool) {
 	}
 	a.orderItems(targets, a.set().Order)
 	a.checkpoint(b)
+	a.animate()
 	bs := make([]box, len(targets))
 	for i, p := range targets {
 		bs[i] = p.box(a.itemMedia(p))
@@ -605,8 +621,8 @@ func (a *app) canvasView(c *ui.Context, k colors, b *Board) {
 	if cm.glide() {
 		c.AnimationFrame()
 	}
-	x, y, _ := stage.PointerPosition()
-	cv.ptr = ui.Point{X: x, Y: y}
+	x, y, in := stage.PointerPosition()
+	cv.ptr, cv.ptrIn = ui.Point{X: x, Y: y}, in
 	world := cm.toWorld(x, y)
 
 	dot := k.text.Alpha(0.085)
@@ -669,7 +685,7 @@ func (a *app) canvasView(c *ui.Context, k colors, b *Board) {
 			stage.Cursor(ui.CursorGrab)
 		}
 	}
-	if stage.Pressed() && cv.pan == nil && !spaceHeld {
+	if holding(stage) && cv.pan == nil && !spaceHeld {
 		if cv.marquee == nil {
 			base := map[string]bool{}
 			if c.Modifiers()&(ui.Shift|ui.Cmd) != 0 {
@@ -835,20 +851,17 @@ func (a *app) canvasItem(c *ui.Context, k colors, b *Board, p *Placement, m *Med
 	sel := cv.sel[p.UID]
 	single := sel && len(cv.sel) == 1
 	held := a.held(p.UID)
-	moving := held && cv.drag != nil
 	_ = single
 
 	item := ui.Box(c.Key(p.UID)).Absolute().Left(p.X).Top(p.Y).Size(bx.W, bx.H).Rotate(p.Rot).Label(m.Name)
+	// No lift, no raise and no motion while the pointer holds it, nor as
+	// it lets go: the item stays exactly where the pointer put it.
 	if held {
-		item.ZIndex(100000).Cursor(ui.CursorGrabbing)
-	} else {
-		item.Transition(ui.ElementTransition{Position: true, Size: true, Animation: &ui.Smooth,
-			Enter: &ui.Motion{Opacity: 0, Scale: 0.85}, Exit: &ui.Motion{Opacity: 0, Scale: 0.85}})
+		item.Cursor(ui.CursorGrabbing)
 	}
-	lift := item.AnimateTo("lift", b2f(moving, 1, 0), ui.Snappy)
-	if lift > 0.01 {
-		item.Scale(1+0.02*lift, 1+0.02*lift)
-	}
+	glide := cv.animating() && !held
+	item.Transition(ui.ElementTransition{Position: glide, Size: glide, Animation: &ui.Smooth,
+		Enter: &ui.Motion{Opacity: 0, Scale: 0.85}, Exit: &ui.Motion{Opacity: 0, Scale: 0.85}})
 
 	// The frame.
 	radius, inset := float32(0), float32(0)
@@ -872,7 +885,7 @@ func (a *app) canvasItem(c *ui.Context, k colors, b *Board, p *Placement, m *Med
 			sa, sb = 0.5, 44
 		}
 		u := 1 / max(cm.zoom, 0.25) // keep shadows visible far out
-		item.Shadow(0, (sb/3+12*lift)*u, (sb+26*lift)*u, 0, ui.RGBA(0, 0, 0, sa+0.2*lift))
+		item.Shadow(0, sb/3*u, sb*u, 0, ui.RGBA(0, 0, 0, sa))
 	}
 
 	hovered := item.Hovered()
@@ -904,10 +917,7 @@ func (a *app) canvasItem(c *ui.Context, k colors, b *Board, p *Placement, m *Med
 				ui.Video(c, player).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
 			}
 		})
-		if p.Frame == FramePolaroid && screenW > 120 {
-			ui.Text(c, trimExt(m.Name)).FontSize(bx.W * 0.045).TextColor(ui.Hex("#55524c")).SingleLine().
-				Absolute().Left(inset * 1.4).Right(inset * 1.4).Bottom(bx.W * polaroidBottom * 0.34).PassThrough()
-		}
+		a.itemName(c, p, m, bx, cm, inset, radius, hovered)
 		if m.Kind == KindVideo && screenW > 90 {
 			ui.Icon(c, icPlay).Size(12/cm.zoom, 12/cm.zoom).TextColor(ui.RGBA(255, 255, 255, 0.9)).
 				Absolute().Top(inset + 8/cm.zoom).Left(inset + 8/cm.zoom).PassThrough()
@@ -924,7 +934,7 @@ func (a *app) canvasItem(c *ui.Context, k colors, b *Board, p *Placement, m *Med
 	})
 
 	// A press chooses it, and dragging moves what is chosen.
-	if item.Pressed() {
+	if holding(item) {
 		cv.pressed = true
 		if cv.drag == nil && cv.resize == nil && cv.rotate == nil {
 			cv.lastPress = p.UID
@@ -962,7 +972,7 @@ func (a *app) selectionOverlay(c *ui.Context, k colors, b *Board, p *Placement, 
 	cv := a.cv
 	held := a.held(p.UID)
 	ov := ui.Box(c.Key("sel-"+p.UID)).Absolute().Left(p.X).Top(p.Y).Size(bx.W, bx.H).Rotate(p.Rot).PassThrough().ZIndex(200000)
-	if !held {
+	if cv.animating() && !held {
 		ov.Transition(ui.ElementTransition{Position: true, Size: true, Animation: &ui.Smooth})
 	}
 	radius := float32(0)
@@ -987,6 +997,14 @@ func (a *app) selectionOverlay(c *ui.Context, k colors, b *Board, p *Placement, 
 	})
 }
 
+// holding tells whether the primary button presses e, wherever the
+// pointer went since: Pressed ends as a quick move leaves the element,
+// which would drop a small handle midway.
+func holding(e ui.Element) bool {
+	b, ok := e.PressedButton()
+	return ok && b == 0
+}
+
 // choose updates the selection for a press on an item: Shift or Cmd
 // toggle it, else it alone is chosen, unless already among several, which
 // clickOnly reports, as a click without a drag then chooses it alone.
@@ -1007,6 +1025,54 @@ func (a *app) choose(c *ui.Context, uid string) (clickOnly bool) {
 	return clickOnly
 }
 
+// itemName shows the item's name as the setting says: in a polaroid's
+// strip, else over the foot of its picture, borderless, on a soft shade.
+func (a *app) itemName(c *ui.Context, p *Placement, m *Media, bx box, cm *camera, inset, radius float32, hovered bool) {
+	screenW := bx.W * cm.zoom
+	show := false
+	switch a.set().Names {
+	case NamesAlways:
+		show = true
+	case NamesHover:
+		show = hovered && a.cv.drag == nil && a.cv.marquee == nil
+	}
+	if !show || screenW < 90 {
+		return
+	}
+	name := trimExt(m.Name)
+	motion := &ui.Motion{Opacity: 0}
+	if p.Frame == FramePolaroid {
+		ui.Text(c.Key("name"), name).FontSize(bx.W * 0.045).TextColor(ui.Hex("#55524c")).SingleLine().
+			Absolute().Left(inset * 1.4).Right(inset * 1.4).Bottom(bx.W * polaroidBottom * 0.34).PassThrough().
+			Transition(ui.ElementTransition{Enter: motion, Exit: motion})
+		return
+	}
+	// The size of the text on the screen stays about the same as the
+	// wall zooms, but never outgrows the item.
+	fs := min(11.5/cm.zoom, bx.W*0.07)
+	pad := fs * 0.8
+	h := fs * 3.2
+	shade := ui.Box(c.Key("name")).Absolute().Left(0).Right(0).Bottom(0).Height(h).PassThrough().
+		Radius(0, 0, radius, radius).
+		Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.55), 180).
+		Transition(ui.ElementTransition{Enter: motion, Exit: motion})
+	if p.Frame == FrameCircle {
+		// A circle's foot is too narrow for a shade: a chip instead.
+		shade = ui.Box(c.Key("name")).Absolute().Left(bx.W*0.2).Right(bx.W*0.2).Bottom(bx.H*0.1).PassThrough().
+			Padding(fs*0.3, fs*0.7).Radius(fs).Background(ui.RGBA(0, 0, 0, 0.5)).
+			Transition(ui.ElementTransition{Enter: motion, Exit: motion})
+		pad, h = 0, 0
+	}
+	shade.Children(func() {
+		t := ui.Text(c, name).FontSize(fs).FontWeight(550).TextColor(ui.RGBA(255, 255, 255, 0.95)).SingleLine().PassThrough()
+		if h > 0 {
+			t.Absolute().Left(pad).Right(pad).Bottom(pad * 0.8)
+		} else {
+			t.TextAlign(ui.Center)
+		}
+	})
+}
+
 // handles are the corners that resize the item chosen and the knob above
 // it that turns it.
 func (a *app) handles(c *ui.Context, k colors, b *Board, p *Placement, bx box, cm *camera) {
@@ -1020,7 +1086,7 @@ func (a *app) handles(c *ui.Context, k colors, b *Board, p *Placement, bx box, c
 		h := ui.Box(c.Key(fmt.Sprint("corner", i))).Absolute().Left(d[0]*bx.W-hs/2).Top(d[1]*bx.H-hs/2).Size(hs, hs).
 			Radius(hs/2).Background(white).Border(1.5/cm.zoom, k.accent).Cursor(diag[(i+turn)&1]).
 			Shadow(0, 1/cm.zoom, 3/cm.zoom, 0, ui.RGBA(0, 0, 0, 0.3))
-		if h.Pressed() {
+		if holding(h) {
 			cv.pressed = true
 			if cv.resize == nil && cv.drag == nil {
 				cv.resize = &resizeOp{uid: p.UID, corner: i, anchor: corners(bx)[(i+2)%4], rot: p.Rot}
@@ -1036,7 +1102,7 @@ func (a *app) handles(c *ui.Context, k colors, b *Board, p *Placement, bx box, c
 		Background(k.accent).Border(2/cm.zoom, white).Cursor(ui.CursorCrosshair).
 		Tooltip("Drag to rotate · Shift snaps to 15° · Double-click straightens").
 		Shadow(0, 1/cm.zoom, 3/cm.zoom, 0, ui.RGBA(0, 0, 0, 0.3))
-	if knob.Pressed() {
+	if holding(knob) {
 		cv.pressed = true
 		if cv.rotate == nil && cv.drag == nil {
 			center := ui.Point{X: bx.cx(), Y: bx.cy()}

@@ -85,13 +85,11 @@ func (a *app) selectionToolbar(c *ui.Context, k colors, b *Board) {
 		bar := pill(c, "selbar", k)
 		bar.Transition(ui.ElementTransition{Enter: &ui.Motion{Opacity: 0, Y: -8}, Exit: &ui.Motion{Opacity: 0, Y: -8}, Animation: &ui.Snappy})
 		bar.Children(func() {
-			label := "1 item"
+			label := fmt.Sprintf("%d items", n)
 			if n == 1 {
 				if m := a.itemMedia(items[0]); m != nil {
 					label = trimExt(m.Name)
 				}
-			} else {
-				label = fmt.Sprintf("%d items", n)
 			}
 			ui.Text(c, label).FontSize(12).FontWeight(600).TextColor(k.muted).SingleLine().MaxWidth(160).Padding(0, 8)
 			divider(c, k)
@@ -163,7 +161,9 @@ func (a *app) selectionToolbar(c *ui.Context, k colors, b *Board) {
 // canvasToolbar is the bar at the foot of the wall: history, arranging,
 // zoom.
 func (a *app) canvasToolbar(c *ui.Context, k colors, b *Board, cm *camera) {
-	sb := a.cv.stageBounds
+	cv := a.cv
+	sb := cv.stageBounds
+	_ = cv
 	ui.Row(c.Key("cbar-wrap")).Absolute().Bottom(16).Left(0).Right(0).Justify(ui.Center).PassThrough().Children(func() {
 		pill(c, "cbar", k).Children(func() {
 			u := a.iconButton(c, "undo", icUndo, "Undo (⌘Z)", false, k)

@@ -1,0 +1,628 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/jpeg"
+	"image/png"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+)
+
+var (
+	toolMu    sync.Mutex
+	toolCache = map[string]string{}
+)
+
+// Picture sizes: thumbnails for tiles, larger ones for big tiles, and the
+// picture the viewer shows.
+type picSize uint8
+
+const (
+	picSmall picSize = iota
+	picLarge
+	picFull
+)
+
+var picSides = [...]int{480, 1024, 4096}
+
+// sizeFor picks the picture for a tile of side DIPs, on a screen of two
+// pixels a DIP.
+func sizeFor(side float32) picSize {
+	if side*2 <= 560 {
+		return picSmall
+	}
+	return picLarge
+}
+
+type picKey struct {
+	id   string
+	size picSize
+}
+
+type picState uint8
+
+const (
+	picPending picState = iota
+	picReady
+	picFailed
+)
+
+// picEntry is a picture in memory, or on its way. Its fields belong to the
+// main thread but for wanted, which workers read.
+type picEntry struct {
+	key      picKey
+	media    *Media
+	state    picState
+	bmp      *ui.Bitmap
+	lastUse  int64 // the frame it was last asked for
+	uses     int
+	released bool
+	// wanted is when the view last asked for it, in Unix nanoseconds:
+	// workers skip what scrolled away before they came to it.
+	wanted atomic.Int64
+}
+
+// Pictures makes and caches the pictures of the library: thumbnails on
+// disk, in the cache directory, and bitmaps in memory, as many as the
+// view uses lately. Its methods but start run on the main thread.
+type Pictures struct {
+	dir     string
+	entries map[picKey]*picEntry
+	frame   int64
+
+	mu    sync.Mutex
+	cond  *sync.Cond
+	stack []*picEntry // newest last: what the view asked for last comes first
+
+	results chan picResult
+	win     *mygo.Window
+}
+
+type picResult struct {
+	e   *picEntry
+	bmp *ui.Bitmap
+	err error
+}
+
+func newPictures(cacheDir string) *Pictures {
+	p := &Pictures{
+		dir:     filepath.Join(cacheDir, "thumbs"),
+		entries: map[picKey]*picEntry{},
+		results: make(chan picResult, 256),
+	}
+	p.cond = sync.NewCond(&p.mu)
+	_ = os.MkdirAll(p.dir, 0o755)
+	return p
+}
+
+// start runs the workers, which hand pictures to win.
+func (p *Pictures) start(win *mygo.Window) {
+	p.win = win
+	n := clamp(runtime.NumCPU()-2, 2, 6)
+	for range n {
+		go p.work()
+	}
+	go p.deliver()
+}
+
+// tick marks a new frame of the view, for the cache to know what it uses.
+func (p *Pictures) tick() {
+	p.frame++
+	p.evict()
+}
+
+// get returns the picture of m at size, or the best one in memory while
+// it comes, or nil.
+func (p *Pictures) get(m *Media, size picSize) *ui.Bitmap {
+	if m == nil {
+		return nil
+	}
+	if m.Kind == KindVideo && size == picFull {
+		size = picLarge // a video's poster
+	}
+	k := picKey{m.ID, size}
+	e := p.entries[k]
+	now := time.Now().UnixNano()
+	if e == nil {
+		e = &picEntry{key: k, media: m}
+		p.entries[k] = e
+		e.wanted.Store(now)
+		p.push(e)
+	} else {
+		e.wanted.Store(now)
+	}
+	if e.lastUse != p.frame {
+		e.lastUse = p.frame
+		e.uses++
+	}
+	if e.state == picReady {
+		// Once shown, the picture draws from the GPU: its pixels need not
+		// stay in memory too.
+		if e.uses > 2 && !e.released {
+			e.bmp.ReleasePixels()
+			e.released = true
+		}
+		return e.bmp
+	}
+	// Meanwhile a picture of another size, if there is one.
+	for s := picFull; ; s-- {
+		if s != size {
+			if o := p.entries[picKey{m.ID, s}]; o != nil && o.state == picReady {
+				o.lastUse = p.frame
+				return o.bmp
+			}
+		}
+		if s == 0 {
+			break
+		}
+	}
+	return nil
+}
+
+// failed tells whether the picture of m could not be made.
+func (p *Pictures) failed(m *Media, size picSize) bool {
+	if m.Kind == KindVideo && size == picFull {
+		size = picLarge
+	}
+	e := p.entries[picKey{m.ID, size}]
+	return e != nil && e.state == picFailed
+}
+
+// prefetch asks for pictures before they show, as the viewer's next ones.
+func (p *Pictures) prefetch(m *Media, size picSize) { p.get(m, size) }
+
+// forget drops what is known of m, as a file that changed.
+func (p *Pictures) forget(id string) {
+	for s := picSmall; s <= picFull; s++ {
+		delete(p.entries, picKey{id, s})
+	}
+}
+
+func (p *Pictures) push(e *picEntry) {
+	p.mu.Lock()
+	p.stack = append(p.stack, e)
+	p.mu.Unlock()
+	p.cond.Signal()
+}
+
+// pop takes the job the view asked for last that it still wants.
+func (p *Pictures) pop() *picEntry {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for {
+		for len(p.stack) > 0 {
+			e := p.stack[len(p.stack)-1]
+			p.stack = p.stack[:len(p.stack)-1]
+			// Out of sight for a while: leave it for when it shows again.
+			if time.Since(time.Unix(0, e.wanted.Load())) > 1500*time.Millisecond {
+				p.results <- picResult{e: e, err: errStale}
+				continue
+			}
+			return e
+		}
+		p.cond.Wait()
+	}
+}
+
+var errStale = errors.New("stale")
+
+func (p *Pictures) work() {
+	for {
+		e := p.pop()
+		bmp, err := p.make(e.media, e.key.size)
+		p.results <- picResult{e: e, bmp: bmp, err: err}
+	}
+}
+
+// deliver hands finished pictures to the view, a batch a frame.
+func (p *Pictures) deliver() {
+	for r := range p.results {
+		batch := []picResult{r}
+		timeout := time.After(16 * time.Millisecond)
+	collect:
+		for {
+			select {
+			case r := <-p.results:
+				batch = append(batch, r)
+			case <-timeout:
+				break collect
+			}
+		}
+		p.win.Update(func() {
+			for _, r := range batch {
+				if p.entries[r.e.key] != r.e {
+					continue
+				}
+				switch {
+				case errors.Is(r.err, errStale):
+					delete(p.entries, r.e.key) // asked again once it shows
+				case r.err != nil:
+					r.e.state = picFailed
+				default:
+					r.e.bmp, r.e.state = r.bmp, picReady
+				}
+			}
+		})
+	}
+}
+
+// evict lets go of pictures not used lately, beyond what the cache keeps.
+func (p *Pictures) evict() {
+	if p.frame%30 != 0 {
+		return
+	}
+	limits := [...]int{700, 160, 6}
+	var counts [3]int
+	for _, e := range p.entries {
+		counts[e.key.size]++
+	}
+	for s := range counts {
+		over := counts[s] - limits[s]
+		if over <= 0 {
+			continue
+		}
+		var old []*picEntry
+		for _, e := range p.entries {
+			if int(e.key.size) == s && e.state != picPending && e.lastUse < p.frame-2 {
+				old = append(old, e)
+			}
+		}
+		sortBy(old, func(a, b *picEntry) bool { return a.lastUse < b.lastUse })
+		for i := 0; i < over && i < len(old); i++ {
+			delete(p.entries, old[i].key)
+		}
+	}
+}
+
+// make makes the picture of m at size, from the disk cache when it can.
+func (p *Pictures) make(m *Media, size picSize) (*ui.Bitmap, error) {
+	if m.Kind == KindVideo {
+		data, err := p.poster(m)
+		if err != nil {
+			return nil, err
+		}
+		return ui.DecodeBitmap(data)
+	}
+	src := m.Path
+	if needsConversion(m.Path) {
+		conv, err := p.convert(m)
+		if err != nil {
+			return nil, err
+		}
+		src = conv
+	}
+	if size == picFull {
+		data, err := os.ReadFile(src)
+		if err != nil {
+			return nil, err
+		}
+		return ui.DecodeBitmapScaled(data, picSides[picFull])
+	}
+	cached := filepath.Join(p.dir, fmt.Sprintf("%s_%x_%d.thumb", m.ID, m.ModTime.Unix(), picSides[size]))
+	if data, err := os.ReadFile(cached); err == nil {
+		if b, err := ui.DecodeBitmap(data); err == nil {
+			return b, nil
+		}
+	}
+	data, err := makeThumb(src, picSides[size])
+	if err != nil {
+		return nil, err
+	}
+	_ = os.WriteFile(cached, data, 0o644)
+	return ui.DecodeBitmap(data)
+}
+
+// needsConversion tells the formats Go does not decode, which the system
+// converts to JPEG first.
+func needsConversion(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".heic", ".heif", ".tif", ".tiff", ".avif":
+		return true
+	}
+	return false
+}
+
+// convert turns a HEIC, TIFF or AVIF into a JPEG in the cache, with sips on
+// macOS or ffmpeg elsewhere.
+func (p *Pictures) convert(m *Media) (string, error) {
+	out := filepath.Join(p.dir, fmt.Sprintf("%s_%x_conv.jpg", m.ID, m.ModTime.Unix()))
+	if _, err := os.Stat(out); err == nil {
+		return out, nil
+	}
+	var err error
+	if runtime.GOOS == "darwin" {
+		err = exec.Command("/usr/bin/sips", "-s", "format", "jpeg", "-s", "formatOptions", "90", "-Z", "4096", m.Path, "--out", out).Run()
+	} else if ff := findTool("ffmpeg"); ff != "" {
+		err = exec.Command(ff, "-loglevel", "error", "-y", "-i", m.Path, "-frames:v", "1", "-q:v", "3", out).Run()
+	} else {
+		err = errors.New("no converter for " + filepath.Ext(m.Path))
+	}
+	if err != nil {
+		return "", err
+	}
+	return out, nil
+}
+
+// posterMu keeps two workers from making the same poster.
+var posterMu sync.Map
+
+// poster returns a JPEG or PNG of a frame of video m: with ffmpeg, else
+// Quick Look on macOS.
+func (p *Pictures) poster(m *Media) ([]byte, error) {
+	out := filepath.Join(p.dir, fmt.Sprintf("%s_%x_poster.jpg", m.ID, m.ModTime.Unix()))
+	mu, _ := posterMu.LoadOrStore(m.ID, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	defer mu.(*sync.Mutex).Unlock()
+	if data, err := os.ReadFile(out); err == nil && len(data) > 0 {
+		return data, nil
+	}
+	if ff := findTool("ffmpeg"); ff != "" {
+		at := "0"
+		if m.Duration > 3*time.Second {
+			at = fmt.Sprintf("%.2f", min(m.Duration.Seconds()/4, 8))
+		}
+		cmd := exec.Command(ff, "-loglevel", "error", "-y", "-ss", at, "-i", m.Path,
+			"-frames:v", "1", "-vf", "scale='min(1024,iw)':-2", "-q:v", "4", out)
+		if err := cmd.Run(); err == nil {
+			if data, err := os.ReadFile(out); err == nil && len(data) > 0 {
+				return data, nil
+			}
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		tmp, err := os.MkdirTemp("", "muro-ql")
+		if err == nil {
+			defer os.RemoveAll(tmp)
+			if exec.Command("/usr/bin/qlmanage", "-t", "-s", "1024", "-o", tmp, m.Path).Run() == nil {
+				pngPath := filepath.Join(tmp, filepath.Base(m.Path)+".png")
+				if data, err := os.ReadFile(pngPath); err == nil {
+					_ = os.WriteFile(out, data, 0o644)
+					return data, nil
+				}
+			}
+		}
+	}
+	return nil, errors.New("no poster for " + m.Name)
+}
+
+// makeThumb decodes a picture and returns it at most side pixels long, as
+// a JPEG, or a PNG where it is see-through.
+func makeThumb(path string, side int) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	small := downscale(img, side)
+	small = orient(small, exifOrientation(data))
+	var buf bytes.Buffer
+	if opaque(img) {
+		err = jpeg.Encode(&buf, small, &jpeg.Options{Quality: 84})
+	} else {
+		err = (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&buf, small)
+	}
+	return buf.Bytes(), err
+}
+
+func opaque(img image.Image) bool {
+	switch img.(type) {
+	case *image.YCbCr, *image.Gray, *image.CMYK:
+		return true
+	}
+	if o, ok := img.(interface{ Opaque() bool }); ok {
+		return o.Opaque()
+	}
+	return false
+}
+
+// downscale shrinks img to fit side pixels, averaging the pixels each new
+// one covers, so that fine detail does not shimmer.
+func downscale(img image.Image, side int) *image.RGBA {
+	b := img.Bounds()
+	sw, sh := b.Dx(), b.Dy()
+	dw, dh := sw, sh
+	if sw > side || sh > side {
+		if sw >= sh {
+			dw, dh = side, max(1, sh*side/sw)
+		} else {
+			dw, dh = max(1, sw*side/sh), side
+		}
+	}
+	if yc, ok := img.(*image.YCbCr); ok && (dw < sw || dh < sh) {
+		// Shrink the planes before converting: a fraction of the work.
+		small := &image.YCbCr{
+			Y:              boxPlane(yc.Y[yc.YOffset(b.Min.X, b.Min.Y):], sw, sh, yc.YStride, dw, dh),
+			Cb:             boxPlane(yc.Cb[yc.COffset(b.Min.X, b.Min.Y):], chromaW(yc, sw), chromaH(yc, sh), yc.CStride, dw, dh),
+			Cr:             boxPlane(yc.Cr[yc.COffset(b.Min.X, b.Min.Y):], chromaW(yc, sw), chromaH(yc, sh), yc.CStride, dw, dh),
+			YStride:        dw,
+			CStride:        dw,
+			SubsampleRatio: image.YCbCrSubsampleRatio444,
+			Rect:           image.Rect(0, 0, dw, dh),
+		}
+		dst := image.NewRGBA(small.Rect)
+		draw.Draw(dst, dst.Rect, small, image.Point{}, draw.Src)
+		return dst
+	}
+	full, ok := img.(*image.RGBA)
+	if !ok || b.Min != (image.Point{}) {
+		full = image.NewRGBA(image.Rect(0, 0, sw, sh))
+		draw.Draw(full, full.Rect, img, b.Min, draw.Src)
+	}
+	if dw == sw && dh == sh {
+		return full
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	for c := 0; c < 4; c++ {
+		boxChannel(full.Pix, sw, sh, full.Stride, c, dst.Pix, dw, dh, dst.Stride)
+	}
+	return dst
+}
+
+func chromaW(yc *image.YCbCr, w int) int {
+	switch yc.SubsampleRatio {
+	case image.YCbCrSubsampleRatio422, image.YCbCrSubsampleRatio420, image.YCbCrSubsampleRatio411:
+		return (w + 1) / 2
+	case image.YCbCrSubsampleRatio410:
+		return (w + 3) / 4
+	}
+	return w
+}
+
+func chromaH(yc *image.YCbCr, h int) int {
+	switch yc.SubsampleRatio {
+	case image.YCbCrSubsampleRatio420, image.YCbCrSubsampleRatio440, image.YCbCrSubsampleRatio410:
+		return (h + 1) / 2
+	}
+	return h
+}
+
+// boxPlane shrinks a plane of bytes to dw×dh, each byte the average of
+// those it covers.
+func boxPlane(src []uint8, sw, sh, stride, dw, dh int) []uint8 {
+	dst := make([]uint8, dw*dh)
+	sums := make([]uint32, dw)
+	counts := make([]uint32, dw)
+	xmap := make([]int, sw)
+	for x := range sw {
+		xmap[x] = min(x*dw/sw, dw-1)
+	}
+	y0 := 0
+	for dy := range dh {
+		y1 := max((dy+1)*sh/dh, y0+1)
+		clear(sums)
+		clear(counts)
+		for y := y0; y < y1 && y < sh; y++ {
+			row := src[y*stride:]
+			for x := 0; x < sw && x < len(row); x++ {
+				d := xmap[x]
+				sums[d] += uint32(row[x])
+				counts[d]++
+			}
+		}
+		out := dst[dy*dw:]
+		for x := range dw {
+			if counts[x] > 0 {
+				out[x] = uint8(sums[x] / counts[x])
+			}
+		}
+		y0 = y1
+	}
+	return dst
+}
+
+// boxChannel shrinks channel c of an RGBA picture into dst.
+func boxChannel(src []uint8, sw, sh, stride, c int, dst []uint8, dw, dh, dstride int) {
+	sums := make([]uint32, dw)
+	counts := make([]uint32, dw)
+	xmap := make([]int, sw)
+	for x := range sw {
+		xmap[x] = min(x*dw/sw, dw-1)
+	}
+	y0 := 0
+	for dy := range dh {
+		y1 := max((dy+1)*sh/dh, y0+1)
+		clear(sums)
+		clear(counts)
+		for y := y0; y < y1 && y < sh; y++ {
+			row := src[y*stride:]
+			for x := range sw {
+				d := xmap[x]
+				sums[d] += uint32(row[x*4+c])
+				counts[d]++
+			}
+		}
+		out := dst[dy*dstride:]
+		for x := range dw {
+			if counts[x] > 0 {
+				out[x*4+c] = uint8(sums[x] / counts[x])
+			}
+		}
+		y0 = y1
+	}
+}
+
+// orient turns a picture upright as its EXIF orientation o says.
+func orient(img *image.RGBA, o int) *image.RGBA {
+	if o <= 1 || o > 8 {
+		return img
+	}
+	w, h := img.Rect.Dx(), img.Rect.Dy()
+	dw, dh := w, h
+	if o >= 5 {
+		dw, dh = h, w
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	for y := range h {
+		for x := range w {
+			var nx, ny int
+			switch o {
+			case 2:
+				nx, ny = w-1-x, y
+			case 3:
+				nx, ny = w-1-x, h-1-y
+			case 4:
+				nx, ny = x, h-1-y
+			case 5:
+				nx, ny = y, x
+			case 6:
+				nx, ny = h-1-y, x
+			case 7:
+				nx, ny = h-1-y, w-1-x
+			case 8:
+				nx, ny = y, w-1-x
+			}
+			si := y*img.Stride + x*4
+			di := ny*dst.Stride + nx*4
+			copy(dst.Pix[di:di+4], img.Pix[si:si+4])
+		}
+	}
+	return dst
+}
+
+// placeholderColor is a muted color for a tile whose picture is on its
+// way, the same for a file each time.
+func placeholderColor(id string, dark bool) ui.Color {
+	var h uint32
+	for i := 0; i < len(id); i++ {
+		h = h*31 + uint32(id[i])
+	}
+	hue := float64(h%360) / 360
+	l := 0.20
+	if !dark {
+		l = 0.88
+	}
+	r, g, b := hsl(hue, 0.18, l)
+	return ui.RGB(r, g, b)
+}
+
+func hsl(h, s, l float64) (uint8, uint8, uint8) {
+	f := func(n float64) uint8 {
+		k := n + h*12
+		for k >= 12 {
+			k -= 12
+		}
+		a := s * min(l, 1-l)
+		v := l - a*max(-1, min(k-3, 9-k, 1))
+		return uint8(v * 255)
+	}
+	return f(0), f(8), f(4)
+}
+
+var _ color.Color = color.RGBA{}

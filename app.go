@@ -68,9 +68,9 @@ type app struct {
 
 	viewer *viewer
 
-	// Boards' canvases.
+	// Boards' canvases, and the editing of the one shown.
 	cams      map[string]*camera
-	canvasSel string
+	cv        *canvas
 	renaming  string // the board being renamed in the sidebar
 	draftName string
 
@@ -94,6 +94,7 @@ func newApp(store *Store, lib *Library, pics *Pictures) *app {
 		play:      newPlayerPool(),
 		selection: map[string]bool{},
 		cams:      map[string]*camera{},
+		cv:        newCanvas(),
 		shuffle:   rand.Uint64(),
 		palette:   command.State{Label: "Commands", Placeholder: "Type a command or search…"},
 	}
@@ -101,49 +102,35 @@ func newApp(store *Store, lib *Library, pics *Pictures) *app {
 
 func (a *app) set() *Settings { return &a.store.Settings }
 
-// layout is the layout the current source shows in: a board keeps its
-// own.
-func (a *app) layout() Layout {
-	if b := a.board(); b != nil {
-		return b.Layout
-	}
-	l := a.set().Layout
-	if l == LayoutCanvas {
-		return LayoutMasonry
-	}
-	return l
-}
-
-func (a *app) setLayout(l Layout) {
-	if b := a.board(); b != nil {
-		b.Layout = l
-	} else {
-		if l == LayoutCanvas {
-			return
-		}
-		a.store.Settings.Layout = l
-	}
-	a.store.save()
-}
-
-// board is the board shown, or nil.
+// board is the wall shown; there is always one.
 func (a *app) board() *Board {
-	if a.src.kind != srcBoard {
-		return nil
+	if b := a.store.board(a.set().LastBoard); b != nil {
+		return b
 	}
-	return a.store.board(a.src.key)
+	if len(a.store.Boards) == 0 {
+		a.store.Boards = append(a.store.Boards, &Board{ID: fmt.Sprintf("b%x", time.Now().UnixNano()), Name: "My Wall", Created: time.Now(), Layout: LayoutCanvas})
+	}
+	b := a.store.Boards[0]
+	a.store.Settings.LastBoard = b.ID
+	a.store.save()
+	return b
+}
+
+// openBoard shows another wall.
+func (a *app) openBoard(id string) {
+	if a.set().LastBoard == id || a.store.board(id) == nil {
+		return
+	}
+	a.store.Settings.LastBoard = id
+	a.cv.sel = map[string]bool{}
+	a.cv.drag, a.cv.resize, a.cv.rotate, a.cv.marquee = nil, nil, nil, nil
+	a.store.save()
 }
 
 // refreshItems derives the items shown when what they come from changed.
 func (a *app) refreshItems() {
 	s := a.set()
 	key := fmt.Sprintf("%s|%d|%s|%d|%d", a.src.id(), a.lib.version, a.query, s.Sort, a.shuffle)
-	if b := a.board(); b != nil {
-		key += fmt.Sprintf("|%d", len(b.Items))
-		for _, it := range b.Items {
-			key += it.MediaID[:4]
-		}
-	}
 	if s := a.src; s.kind == srcFavorites {
 		key += fmt.Sprintf("|%d", len(a.store.Favorites))
 	}
@@ -158,19 +145,6 @@ func (a *app) refreshItems() {
 			return true
 		}
 		return strings.Contains(strings.ToLower(m.Name), q) || strings.Contains(strings.ToLower(filepath.Base(filepath.Dir(m.Path))), q)
-	}
-	if b := a.board(); b != nil {
-		for _, it := range b.Items {
-			if m := a.lib.get(it.MediaID); m != nil && match(m) {
-				out = append(out, m)
-			}
-		}
-		// A board keeps the order the user gave it, but when sorted.
-		if s.Sort != SortNewest {
-			a.sortItems(out)
-		}
-		a.items = out
-		return
 	}
 	for _, m := range a.lib.order {
 		ok := false
@@ -245,15 +219,15 @@ func naturalLess(a, b string) bool {
 
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 
-// go switches the main area to another source.
+// goTo shows a part of the library in the drawer.
 func (a *app) goTo(s source) {
+	a.store.Settings.Drawer = true
 	if a.src == s {
 		return
 	}
 	a.src = s
 	a.selection = map[string]bool{}
 	a.scroll.Y = 0
-	a.canvasSel = ""
 	a.query = ""
 }
 
@@ -267,10 +241,6 @@ func (a *app) title() (string, *ui.SVG) {
 		return "Favorites", icHeart
 	case srcFolder:
 		return filepath.Base(a.src.key), icFolder
-	case srcBoard:
-		if b := a.board(); b != nil {
-			return b.Name, icBoard
-		}
 	}
 	return "All Media", icAll
 }
@@ -310,9 +280,7 @@ func (a *app) addPaths(paths []string) {
 				a.store.Roots = append(a.store.Roots, p)
 				a.scanRoot(p, nil)
 			}
-			if a.board() == nil {
-				a.goTo(source{srcFolder, p})
-			}
+			a.goTo(source{srcFolder, p})
 			continue
 		}
 		if _, ok := kindOf(p); ok {
@@ -326,12 +294,13 @@ func (a *app) addPaths(paths []string) {
 			}
 		}
 		board := a.board()
+		at := a.viewCenter(board)
 		a.scanFiles(files, func(found []*Media) {
-			if board != nil {
-				for _, m := range found {
-					a.addToBoard(board, m.ID, nil)
-				}
+			var ids []string
+			for _, m := range found {
+				ids = append(ids, m.ID)
 			}
+			a.place(board, ids, at)
 		})
 	}
 	a.store.save()
@@ -466,66 +435,25 @@ func (a *app) toggleFavorite(ids ...string) {
 	a.store.save()
 }
 
-func (a *app) newBoard(name string, ids []string) *Board {
+// newBoard makes a wall and shows it.
+func (a *app) newBoard(name string) *Board {
 	if name == "" {
 		name = fmt.Sprintf("Wall %d", len(a.store.Boards)+1)
 	}
 	b := &Board{ID: fmt.Sprintf("b%x", time.Now().UnixNano()), Name: name, Created: time.Now(), Layout: LayoutCanvas}
 	a.store.Boards = append(a.store.Boards, b)
-	for _, id := range ids {
-		a.addToBoard(b, id, nil)
-	}
+	a.openBoard(b.ID)
 	a.store.save()
 	return b
 }
 
-// addToBoard puts a media on a board, at a place of its canvas or after
-// its last item.
-func (a *app) addToBoard(b *Board, id string, at *ui.Point) {
-	if b.has(id) {
-		return
-	}
-	m := a.lib.get(id)
-	asp := float32(1)
-	if m != nil {
-		asp = m.Aspect()
-	}
-	p := Placement{MediaID: id, W: 320, Z: b.maxZ() + 1, Rot: float32(len(b.Items)*53%7-3) * 0.6}
-	if at != nil {
-		p.X, p.Y = at.X-p.W/2, at.Y-p.W/asp/2
-	} else if b.Placed {
-		// Below what is there, at the left.
-		var bottom, left float32 = 0, 1e9
-		for _, it := range b.Items {
-			if im := a.lib.get(it.MediaID); im != nil {
-				bottom = max(bottom, it.Y+it.W/im.Aspect())
-			}
-			left = min(left, it.X)
-		}
-		if left == 1e9 {
-			left = 0
-		}
-		n := 0
-		for _, it := range b.Items {
-			if it.Y > bottom-1 {
-				n++
-			}
-		}
-		p.X, p.Y = left+float32(len(b.Items)%5)*(p.W+40), bottom+40
-	}
-	b.Items = append(b.Items, p)
-	a.store.save()
-}
-
-func (a *app) removeFromBoard(b *Board, ids ...string) {
-	b.Items = slices.DeleteFunc(b.Items, func(p Placement) bool { return slices.Contains(ids, p.MediaID) })
-	a.store.save()
-}
-
 func (a *app) deleteBoard(id string) {
 	a.store.Boards = slices.DeleteFunc(a.store.Boards, func(b *Board) bool { return b.ID == id })
-	if a.src.kind == srcBoard && a.src.key == id {
-		a.goTo(source{})
+	delete(a.cv.hist, id)
+	delete(a.cams, id)
+	if a.set().LastBoard == id {
+		a.store.Settings.LastBoard = ""
+		a.cv.sel = map[string]bool{}
 	}
 	a.store.save()
 }

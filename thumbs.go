@@ -90,12 +90,15 @@ type Pictures struct {
 
 	results chan picResult
 	win     *mygo.Window
+	// colored counts the colors found since the index was saved.
+	colored int
 }
 
 type picResult struct {
-	e   *picEntry
-	bmp *ui.Bitmap
-	err error
+	e     *picEntry
+	bmp   *ui.Bitmap
+	err   error
+	color uint32
 }
 
 func newPictures(cacheDir string) *Pictures {
@@ -223,8 +226,12 @@ var errStale = errors.New("stale")
 func (p *Pictures) work() {
 	for {
 		e := p.pop()
-		bmp, err := p.make(e.media, e.key.size)
-		p.results <- picResult{e: e, bmp: bmp, err: err}
+		bmp, data, err := p.make(e.media, e.key.size)
+		var col uint32
+		if err == nil && data != nil && e.key.size != picFull {
+			col = averageColor(data)
+		}
+		p.results <- picResult{e: e, bmp: bmp, err: err, color: col}
 	}
 }
 
@@ -254,6 +261,10 @@ func (p *Pictures) deliver() {
 					r.e.state = picFailed
 				default:
 					r.e.bmp, r.e.state = r.bmp, picReady
+					if r.color != 0 && r.e.media.Color == 0 {
+						r.e.media.Color = r.color
+						p.colored++
+					}
 				}
 			}
 		})
@@ -289,41 +300,73 @@ func (p *Pictures) evict() {
 }
 
 // make makes the picture of m at size, from the disk cache when it can.
-func (p *Pictures) make(m *Media, size picSize) (*ui.Bitmap, error) {
+func (p *Pictures) make(m *Media, size picSize) (*ui.Bitmap, []byte, error) {
 	if m.Kind == KindVideo {
 		data, err := p.poster(m)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return ui.DecodeBitmap(data)
+		b, err := ui.DecodeBitmap(data)
+		return b, data, err
 	}
 	src := m.Path
 	if needsConversion(m.Path) {
 		conv, err := p.convert(m)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		src = conv
 	}
 	if size == picFull {
 		data, err := os.ReadFile(src)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return ui.DecodeBitmapScaled(data, picSides[picFull])
+		b, err := ui.DecodeBitmapScaled(data, picSides[picFull])
+		return b, nil, err
 	}
 	cached := filepath.Join(p.dir, fmt.Sprintf("%s_%x_%d.thumb", m.ID, m.ModTime.Unix(), picSides[size]))
 	if data, err := os.ReadFile(cached); err == nil {
 		if b, err := ui.DecodeBitmap(data); err == nil {
-			return b, nil
+			return b, data, nil
 		}
 	}
 	data, err := makeThumb(src, picSides[size])
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	_ = os.WriteFile(cached, data, 0o644)
-	return ui.DecodeBitmap(data)
+	b, err := ui.DecodeBitmap(data)
+	return b, data, err
+}
+
+// averageColor returns the average color of a small picture, as
+// 0xRRGGBB+1, weighing saturated pixels more, so that a red flower on a
+// gray wall reads red.
+func averageColor(data []byte) uint32 {
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return 0
+	}
+	b := img.Bounds()
+	step := max(1, max(b.Dx(), b.Dy())/64)
+	var rs, gs, bs, ws float64
+	for y := b.Min.Y; y < b.Max.Y; y += step {
+		for x := b.Min.X; x < b.Max.X; x += step {
+			r, g, bb, _ := img.At(x, y).RGBA()
+			fr, fg, fb := float64(r>>8), float64(g>>8), float64(bb>>8)
+			sat := (max(fr, fg, fb) - min(fr, fg, fb)) / 255
+			w := 0.2 + sat*sat*3
+			rs += fr * w
+			gs += fg * w
+			bs += fb * w
+			ws += w
+		}
+	}
+	if ws == 0 {
+		return 0
+	}
+	return (uint32(rs/ws)<<16 | uint32(gs/ws)<<8 | uint32(bs/ws)) + 1
 }
 
 // needsConversion tells the formats Go does not decode, which the system

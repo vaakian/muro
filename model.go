@@ -4,10 +4,12 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -37,6 +39,37 @@ type Media struct {
 	Duration time.Duration `json:"dur,omitempty"`
 	// Root is the folder of the library the file was found in.
 	Root string `json:"root"`
+	// Color is the picture's average color, 0xRRGGBB+1 (0 while unknown),
+	// for arranging by color.
+	Color uint32 `json:"color,omitempty"`
+}
+
+// hue returns the hue of the media's average color, from 0 to 1, with
+// grays after the colors, darkest first.
+func (m *Media) hue() float64 {
+	if m.Color == 0 {
+		return 2
+	}
+	c := m.Color - 1
+	r, g, b := float64(c>>16&255)/255, float64(c>>8&255)/255, float64(c&255)/255
+	mx, mn := max(r, g, b), min(r, g, b)
+	d := mx - mn
+	if d < 0.08 {
+		return 1 + mx/2 // gray
+	}
+	var h float64
+	switch mx {
+	case r:
+		h = (g - b) / d
+		if h < 0 {
+			h += 6
+		}
+	case g:
+		h = (b-r)/d + 2
+	default:
+		h = (r-g)/d + 4
+	}
+	return h / 6
 }
 
 // Aspect is the width over the height, 1 when unknown.
@@ -73,16 +106,66 @@ var layoutNames = []string{"Masonry", "Justified", "Grid", "Mosaic", "Live", "Ca
 
 func (l Layout) String() string { return layoutNames[l] }
 
-// Placement is where a board's item sits on its canvas, in canvas units.
+// Frame is how an item on a wall is framed.
+type Frame uint8
+
+const (
+	FramePlain Frame = iota
+	FrameRounded
+	FramePolaroid
+	FrameCircle
+	FrameFloat
+)
+
+var frameNames = []string{"Plain", "Rounded", "Polaroid", "Circle", "Floating"}
+
+// Placement is where a board's item sits on its canvas, in canvas units:
+// its box before it turns, about its center, by Rot degrees clockwise.
 type Placement struct {
+	// UID tells apart the items of a board, the same media perhaps twice.
+	UID     string  `json:"uid"`
 	MediaID string  `json:"id"`
 	X       float32 `json:"x"`
 	Y       float32 `json:"y"`
 	W       float32 `json:"w"`
 	Z       int     `json:"z"`
 	// Rot tilts the item by as many degrees, as a print pinned to a wall.
-	Rot float32 `json:"rot,omitempty"`
+	Rot    float32 `json:"rot,omitempty"`
+	Flip   bool    `json:"flip,omitempty"`
+	Frame  Frame   `json:"frame,omitempty"`
+	Locked bool    `json:"locked,omitempty"`
 }
+
+// shape is the item's proportions in its frame: its height is
+// W/aspect + W*extra.
+func (p *Placement) shape(m *Media) (aspect, extra float32) {
+	a := float32(1)
+	if m != nil {
+		a = m.Aspect()
+	}
+	switch p.Frame {
+	case FrameCircle:
+		return 1, 0
+	case FramePolaroid:
+		return a / (1 - 2*polaroidPad), polaroidPad + polaroidBottom
+	}
+	return a, 0
+}
+
+const polaroidPad, polaroidBottom = 0.05, 0.17
+
+// height is the item's height on the canvas.
+func (p *Placement) height(m *Media) float32 {
+	a, e := p.shape(m)
+	return p.W/a + p.W*e
+}
+
+func (p *Placement) box(m *Media) box {
+	a, e := p.shape(m)
+	return box{X: p.X, Y: p.Y, W: p.W, H: p.W/a + p.W*e, Rot: p.Rot, aspect: a, extra: e}
+}
+
+func newUID() string { return fmt.Sprintf("%x", time.Now().UnixNano()^int64(uidSeq.Add(1))<<40) }
 
 // Board is a wall the user composes: media from anywhere, in an order of
 // its own, with a free canvas.
@@ -94,6 +177,15 @@ type Board struct {
 	Created time.Time   `json:"created"`
 	// Placed is false until the canvas arranged its items once.
 	Placed bool `json:"placed"`
+}
+
+func (b *Board) item(uid string) *Placement {
+	for i := range b.Items {
+		if b.Items[i].UID == uid {
+			return &b.Items[i]
+		}
+	}
+	return nil
 }
 
 func (b *Board) has(id string) bool {
@@ -138,6 +230,11 @@ type Settings struct {
 	KenBurns   bool    `json:"kenBurns"`
 	LivePage   int     `json:"livePage"`
 	LiveTarget int     `json:"liveTarget"` // tiles per screen of the live wall
+	LastBoard  string  `json:"lastBoard"`
+	Drawer     bool    `json:"drawer"`
+	Order      Order   `json:"order"`
+	Snap       bool    `json:"snap"`
+	DrawerW    float64 `json:"drawerW"`
 }
 
 // Sort orders the media of a view.
@@ -166,6 +263,9 @@ func defaultSettings() Settings {
 		Sidebar:    true,
 		KenBurns:   true,
 		LiveTarget: 9,
+		Drawer:     true,
+		Snap:       true,
+		DrawerW:    300,
 	}
 }
 
@@ -208,6 +308,16 @@ func loadStore(dir string) *Store {
 	}
 	if s.Settings.LiveTarget <= 0 {
 		s.Settings.LiveTarget = 9
+	}
+	if s.Settings.DrawerW < 220 {
+		s.Settings.DrawerW = 300
+	}
+	for _, b := range s.Boards {
+		for i := range b.Items {
+			if b.Items[i].UID == "" {
+				b.Items[i].UID = newUID()
+			}
+		}
 	}
 	return s
 }
@@ -281,6 +391,8 @@ func kindOf(path string) (Kind, bool) {
 	}
 	return 0, false
 }
+
+var uidSeq atomic.Int64
 
 func clamp[T ~float32 | ~float64 | ~int](v, lo, hi T) T {
 	if v < lo {

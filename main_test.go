@@ -120,10 +120,13 @@ func TestDownscaleAndOrient(t *testing.T) {
 	}
 }
 
-// The window's view runs without a window: the library shows, a layout
-// switches, and the viewer opens and steps.
-func TestView(t *testing.T) {
-	dir := t.TempDir()
+// newTestApp makes an app of four photos, with no window.
+func newTestApp(t *testing.T) (*app, []*Media) {
+	t.Helper()
+	// Not t.TempDir: the store and the index save in the background, and
+	// may write after the test.
+	dir, _ := os.MkdirTemp("", "muro-test")
+	t.Cleanup(func() { time.AfterFunc(time.Second, func() { os.RemoveAll(dir) }) })
 	media := filepath.Join(dir, "media")
 	os.MkdirAll(media, 0o755)
 	for i, sz := range [][2]int{{1200, 800}, {800, 1200}, {1000, 1000}, {1600, 900}} {
@@ -140,36 +143,73 @@ func TestView(t *testing.T) {
 	}
 	store.Roots = []string{media}
 	lib.merge(media, found)
+	return a, found
+}
 
-	tt := ui.NewTester(a.view, 1200, 800)
-	if !tt.HasText("All Media") || !tt.HasText("4 items") {
+// The window's view runs without a window: a wall is there, the library
+// shows in the drawer, media go onto the wall, move, undo, and open.
+func TestView(t *testing.T) {
+	a, _ := newTestApp(t)
+	tt := ui.NewTester(a.view, 1400, 900)
+	tt.Frame()
+	b := a.board()
+	if !tt.HasText("My Wall") || !tt.HasText("All Media") || !tt.HasText("A blank wall") {
 		t.Fatalf("texts %q", tt.Texts())
 	}
-	for i, l := range layoutNames {
-		if Layout(i) == LayoutCanvas {
-			continue
-		}
-		if err := tt.Click(l); err != nil {
-			t.Fatalf("%s: %v", l, err)
-		}
-		if a.layout() != Layout(i) {
-			t.Fatalf("layout %v after clicking %s", a.layout(), l)
-		}
-		tt.Frame()
+	// A double-click in the drawer puts the photo on the wall.
+	r, ok := tt.Find("photoa.jpg")
+	if !ok {
+		t.Fatalf("no tile; texts %q", tt.Texts())
 	}
-	tt.Click("Masonry")
+	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
 	tt.Frame()
-	if err := tt.Click("photoa.jpg"); err != nil {
-		t.Fatal(err)
+	if len(b.Items) != 1 || !a.cv.sel[b.Items[0].UID] {
+		t.Fatalf("items %+v", b.Items)
 	}
+	tt.Frame()
+	tt.Frame()
+
+	// Dragging it moves it, by the pointer's distance over the zoom.
+	p := &b.Items[0]
+	x0 := p.X
+	cm := a.cams[b.ID]
+	sb := a.cv.stageBounds
+	bx := p.box(a.itemMedia(p))
+	cx, cy := sb.X+bx.cx()*cm.zoom+cm.tx, sb.Y+bx.cy()*cm.zoom+cm.ty
+	tt.Press(cx, cy)
+	tt.Frame()
+	for i := 1; i <= 10; i++ {
+		tt.Move(cx+float32(i)*10, cy)
+		tt.Frame()
+		if a.cv.marquee != nil {
+			t.Fatal("dragging an item started a marquee")
+		}
+	}
+	tt.Release(cx+100, cy)
+	tt.Frame()
+	zoom := a.cams[b.ID].zoom
+	if d := b.Items[0].X - x0; d < 100/zoom-2 || d > 100/zoom+2 {
+		t.Fatalf("moved by %v at zoom %v", d, zoom)
+	}
+	// Undo puts it back.
+	tt.Key(ui.Cmd, ui.KeyZ)
+	tt.Frame()
+	if b.Items[0].X != x0 {
+		t.Fatalf("undo: x %v, want %v", b.Items[0].X, x0)
+	}
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyZ)
+	tt.Frame()
+	if b.Items[0].X == x0 {
+		t.Fatal("redo did nothing")
+	}
+
+	// Return opens it.
+	t.Logf("sel %v items %v", a.cv.sel, b.Items)
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
 	if a.viewer == nil {
 		t.Fatal("the viewer did not open")
-	}
-	before := a.viewer.idx
-	tt.Key(0, ui.KeyRight)
-	tt.Frame()
-	if a.viewer.idx != (before+1)%len(a.viewer.list) {
-		t.Fatal("Right did not step")
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
@@ -177,13 +217,113 @@ func TestView(t *testing.T) {
 		t.Fatal("Escape did not close the viewer")
 	}
 
-	// A new wall, on a canvas.
-	b := a.newBoard("Moodboard", []string{found[0].ID, found[1].ID})
-	a.goTo(source{srcBoard, b.ID})
+	// Delete removes it; undo brings it back.
+	a.cv.sel = map[string]bool{b.Items[0].UID: true}
+	tt.Key(0, ui.KeyBackspace)
 	tt.Frame()
+	if len(b.Items) != 0 {
+		t.Fatal("Delete did not remove")
+	}
+	tt.Key(ui.Cmd, ui.KeyZ)
 	tt.Frame()
-	if !tt.HasText("Moodboard") || !b.Placed || len(b.Items) != 2 {
-		t.Fatalf("board %+v, texts %q", b, tt.Texts())
+	if len(b.Items) != 1 {
+		t.Fatal("undo did not restore")
+	}
+
+	// A new wall becomes the one shown.
+	nb := a.newBoard("Moodboard")
+	tt.Frame()
+	if a.board() != nb || !tt.HasText("Moodboard") {
+		t.Fatalf("texts %q", tt.Texts())
 	}
 	_ = time.Second
+}
+
+// Arranging the whole wall in a grid leaves no overlaps, and layering
+// orders the items.
+func TestWallEditing(t *testing.T) {
+	a, found := newTestApp(t)
+	b := a.board()
+	var ids []string
+	for _, m := range found {
+		ids = append(ids, m.ID, m.ID)
+	}
+	a.place(b, ids, ui.Point{})
+	if len(b.Items) != 8 {
+		t.Fatalf("%d items", len(b.Items))
+	}
+	for i := range b.Items {
+		b.Items[i].X, b.Items[i].Y, b.Items[i].Rot = 0, 0, 10
+	}
+	a.cv.sel = map[string]bool{}
+	for _, tool := range []Tool{ToolGrid, ToolMasonry, ToolRows, ToolRow, ToolColumn, ToolUnoverlap} {
+		a.applyTool(b, tool)
+		for i := range b.Items {
+			for j := i + 1; j < len(b.Items); j++ {
+				bi, bj := b.Items[i].box(a.itemMedia(&b.Items[i])), b.Items[j].box(a.itemMedia(&b.Items[j]))
+				if ov := overlapArea(bi, bj); ov > 1 {
+					t.Fatalf("%s: items %d and %d overlap by %v", tool, i, j, ov)
+				}
+			}
+		}
+	}
+	// Align the first two to the left.
+	a.cv.sel = map[string]bool{b.Items[0].UID: true, b.Items[1].UID: true}
+	a.applyTool(b, ToolStraighten)
+	a.applyTool(b, ToolAlignLeft)
+	if b.Items[0].X != b.Items[1].X {
+		t.Fatalf("align left: %v %v", b.Items[0].X, b.Items[1].X)
+	}
+	// To the front, then to the back.
+	a.cv.sel = map[string]bool{b.Items[3].UID: true}
+	a.layer(b, 2)
+	if b.Items[3].Z != b.maxZ() {
+		t.Fatal("not in front")
+	}
+	a.layer(b, -2)
+	for i := range b.Items {
+		if i != 3 && b.Items[i].Z <= b.Items[3].Z {
+			t.Fatal("not at the back")
+		}
+	}
+	// Duplicate, then undo it.
+	a.duplicateSelected(b)
+	if len(b.Items) != 9 {
+		t.Fatal("no duplicate")
+	}
+	a.undo(b)
+	if len(b.Items) != 8 {
+		t.Fatal("undo of duplicate")
+	}
+}
+
+// Resizing by a corner keeps the opposite corner where it is, turned or
+// not, and the item's proportions.
+func TestResizeKeepsAnchor(t *testing.T) {
+	a, found := newTestApp(t)
+	b := a.board()
+	a.place(b, []string{found[0].ID}, ui.Point{X: 100, Y: 100})
+	p := &b.Items[0]
+	m := a.itemMedia(p)
+	for _, rot := range []float32{0, 30, -75} {
+		for corner := 0; corner < 4; corner++ {
+			p.Rot, p.W = rot, 300
+			bx := p.box(m)
+			anchor := corners(bx)[(corner+2)%4]
+			a.cv.resize = &resizeOp{uid: p.UID, corner: corner, anchor: anchor, rot: rot}
+			// Pull the corner out along the diagonal.
+			far := corners(bx)[corner]
+			w := ui.Point{X: anchor.X + (far.X-anchor.X)*1.5, Y: anchor.Y + (far.Y-anchor.Y)*1.5}
+			a.updateResize(nil, b, w)
+			nb := p.box(m)
+			got := corners(nb)[(corner+2)%4]
+			if abs(got.X-anchor.X) > 0.01 || abs(got.Y-anchor.Y) > 0.01 {
+				t.Fatalf("rot %v corner %d: anchor moved from %v to %v", rot, corner, anchor, got)
+			}
+			if abs(nb.W/bx.W-1.5) > 0.01 || abs(nb.W/nb.H-bx.W/bx.H) > 0.001 {
+				t.Fatalf("rot %v corner %d: %vx%v from %vx%v", rot, corner, nb.W, nb.H, bx.W, bx.H)
+			}
+		}
+	}
+	a.cv.resize = nil
 }

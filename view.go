@@ -18,14 +18,14 @@ type colors struct {
 func (a *app) colors() colors {
 	if a.set().Light {
 		return colors{
-			bg: ui.Hex("#f7f7f5"), side: ui.Hex("#efefec"), panel: ui.Hex("#ffffff"), raised: ui.Hex("#ffffff"),
+			bg: ui.Hex("#f4f4f1"), side: ui.Hex("#ececea"), panel: ui.Hex("#fafaf8"), raised: ui.Hex("#ffffff"),
 			hover: ui.RGBA(0, 0, 0, 0.055), line: ui.RGBA(0, 0, 0, 0.08), text: ui.Hex("#18181b"),
 			muted: ui.Hex("#6b6b74"), faint: ui.Hex("#a1a1aa"), accent: ui.Hex("#4f5bd5"),
 			accentSoft: ui.RGBA(79, 91, 213, 0.12), scrim: ui.RGBA(250, 250, 248, 0.97),
 		}
 	}
 	return colors{
-		bg: ui.Hex("#0c0c0e"), side: ui.Hex("#121215"), panel: ui.Hex("#17171b"), raised: ui.Hex("#1e1e23"),
+		bg: ui.Hex("#0c0c0e"), side: ui.Hex("#121215"), panel: ui.Hex("#141418"), raised: ui.Hex("#1e1e23"),
 		hover: ui.RGBA(255, 255, 255, 0.06), line: ui.RGBA(255, 255, 255, 0.07), text: ui.Hex("#ececf1"),
 		muted: ui.Hex("#8d8d98"), faint: ui.Hex("#5c5c66"), accent: ui.Hex("#8ea2ff"),
 		accentSoft: ui.RGBA(142, 162, 255, 0.14), scrim: ui.RGBA(6, 6, 8, 0.96), dark: true,
@@ -54,7 +54,8 @@ func (a *app) theme(k colors) *ui.Theme {
 	return t
 }
 
-// view builds the window.
+// view builds the window: the walls at the left, the wall shown in the
+// middle, the library at the right to take media from.
 func (a *app) view(c *ui.Context) {
 	a.frame++
 	a.pics.tick()
@@ -67,6 +68,7 @@ func (a *app) view(c *ui.Context) {
 	a.pendingToast = nil
 	a.refreshItems()
 	a.shortcuts(c)
+	b := a.board()
 
 	root := c.Root()
 	if files := root.DroppedFiles(); files != nil {
@@ -79,14 +81,14 @@ func (a *app) view(c *ui.Context) {
 			a.sidebar(c, k)
 		}
 		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-			a.toolbar(c, k)
-			a.main(c, k)
+			a.toolbar(c, k, b)
+			a.canvasView(c, k, b)
 		})
+		if a.set().Drawer {
+			a.drawer(c, k, b)
+		}
 	})
 
-	if a.dropHover {
-		a.dropOverlay(c, k)
-	}
 	if a.viewer != nil {
 		a.viewerView(c, k)
 	}
@@ -96,36 +98,12 @@ func (a *app) view(c *ui.Context) {
 	}
 }
 
-// main is the area under the toolbar.
-func (a *app) main(c *ui.Context, k colors) {
-	if len(a.lib.order) == 0 && a.board() == nil {
-		a.emptyState(c, k, true)
-		return
-	}
-	switch a.layout() {
-	case LayoutCanvas:
-		a.canvasView(c, k)
-	case LayoutLive:
-		if len(a.items) == 0 {
-			a.emptyState(c, k, false)
-			return
-		}
-		a.liveView(c, k)
-	default:
-		if len(a.items) == 0 {
-			a.emptyState(c, k, false)
-			return
-		}
-		a.wallView(c, k)
-	}
-}
-
 // ---- Sidebar ----
 
 func (a *app) sidebar(c *ui.Context, k colors) {
 	bar := c.TitleBar()
 	all, photos, videos, favs, roots := a.counts()
-	ui.Column(c).Width(236).Shrink(0).Background(k.side).BorderWidth(0, 1, 0, 0).BorderColor(k.line).Children(func() {
+	ui.Column(c).Width(228).Shrink(0).Background(k.side).BorderWidth(0, 1, 0, 0).BorderColor(k.line).Children(func() {
 		// The title bar's room, with the traffic lights.
 		ui.Row(c).Height(max(bar.Bottom+10, 44)).Shrink(0).DragWindow()
 		ui.Scroll(c.Key("side")).Grow(1).PaddingX(10).PaddingBottom(12).DragWindow().Children(func() {
@@ -133,19 +111,28 @@ func (a *app) sidebar(c *ui.Context, k colors) {
 				ui.Icon(c, icLogo).Size(20, 20).TextColor(k.accent)
 				ui.Text(c, "Muro").FontSize(17).FontWeight(650).LetterSpacing(-0.2)
 			})
+			a.sideHeader(c, k, "Walls", func() {
+				b := a.newBoard("")
+				a.renaming, a.draftName = b.ID, b.Name
+			})
+			for _, b := range a.store.Boards {
+				a.boardItem(c, k, b)
+			}
+
+			ui.Box(c).Height(14)
 			a.sideHeader(c, k, "Library", nil)
-			a.sideItem(c, k, source{srcAll, ""}, icAll, "All Media", all)
-			a.sideItem(c, k, source{srcPhotos, ""}, icImage, "Photos", photos)
-			a.sideItem(c, k, source{srcVideos, ""}, icFilm, "Videos", videos)
-			a.sideItem(c, k, source{srcFavorites, ""}, icHeart, "Favorites", favs)
+			a.sourceItem(c, k, source{srcAll, ""}, icAll, "All Media", all)
+			a.sourceItem(c, k, source{srcPhotos, ""}, icImage, "Photos", photos)
+			a.sourceItem(c, k, source{srcVideos, ""}, icFilm, "Videos", videos)
+			a.sourceItem(c, k, source{srcFavorites, ""}, icHeart, "Favorites", favs)
 
 			ui.Box(c).Height(14)
 			a.sideHeader(c, k, "Folders", func() { a.chooseFolders() })
 			if len(a.store.Roots) == 0 {
-				ui.Text(c, "Add a folder to begin").FontSize(12).TextColor(k.faint).Padding(4, 10)
+				ui.Text(c, "Add a folder of photos and videos").FontSize(12).TextColor(k.faint).Padding(4, 10)
 			}
 			for _, r := range a.store.Roots {
-				row := a.sideItem(c, k, source{srcFolder, r}, icFolder, filepath.Base(r), roots[r])
+				row := a.sourceItem(c, k, source{srcFolder, r}, icFolder, filepath.Base(r), roots[r])
 				row.Tooltip(r)
 				row.ContextMenu(func(m *ui.Menu) {
 					if m.Item("Reveal in Finder").Chosen() {
@@ -159,19 +146,6 @@ func (a *app) sidebar(c *ui.Context, k colors) {
 						a.removeRoot(r)
 					}
 				})
-			}
-
-			ui.Box(c).Height(14)
-			a.sideHeader(c, k, "Walls", func() {
-				b := a.newBoard("", a.selected())
-				a.goTo(source{srcBoard, b.ID})
-				a.renaming, a.draftName = b.ID, b.Name
-			})
-			if len(a.store.Boards) == 0 {
-				ui.Text(c, "Compose walls of anything").FontSize(12).TextColor(k.faint).Padding(4, 10)
-			}
-			for _, b := range a.store.Boards {
-				a.boardItem(c, k, b)
 			}
 		})
 		a.sideFooter(c, k)
@@ -194,9 +168,9 @@ func (a *app) sideHeader(c *ui.Context, k colors, title string, add func()) {
 	})
 }
 
-func (a *app) sideItem(c *ui.Context, k colors, s source, ic *ui.SVG, label string, n int) ui.Element {
-	on := a.src == s
-	row := ui.ButtonBase(c.Key(s.id())).Padding(6, 10).Radius(7).Gap(10).Label(label).AlignItems(ui.Stretch).Justify(ui.Start)
+// sideRow is a row of the sidebar.
+func (a *app) sideRow(c *ui.Context, k colors, key string, ic *ui.SVG, label string, n int, on bool) ui.Element {
+	row := ui.ButtonBase(c.Key(key)).Padding(6, 10).Radius(7).Gap(10).Label(label).AlignItems(ui.Stretch).Justify(ui.Start)
 	if on {
 		row.Background(k.accentSoft)
 	} else if row.Hovered() {
@@ -219,22 +193,19 @@ func (a *app) sideItem(c *ui.Context, k colors, s source, ic *ui.SVG, label stri
 			}
 		})
 	})
+	return row
+}
+
+// sourceItem is a part of the library, which opens in the drawer.
+func (a *app) sourceItem(c *ui.Context, k colors, s source, ic *ui.SVG, label string, n int) ui.Element {
+	row := a.sideRow(c, k, s.id(), ic, label, n, a.set().Drawer && a.src == s)
 	if row.Clicked() {
-		a.goTo(s)
-	}
-	// Media dragged from the wall onto a wall go onto it.
-	if s.kind == srcBoard {
-		if d, ok := ui.Drop[*dragMedia](row); ok {
-			if b := a.store.board(s.key); b != nil {
-				for _, id := range d.ids {
-					a.addToBoard(b, id, nil)
-				}
-				a.toast(fmt.Sprintf("Added %s to %s", plural(len(d.ids), "item", "items"), b.Name))
-			}
+		if a.set().Drawer && a.src == s {
+			a.store.Settings.Drawer = false
+		} else {
+			a.goTo(s)
 		}
-		if _, ok := ui.DragOver[*dragMedia](row); ok {
-			row.Background(k.accentSoft).Border(1, k.accent)
-		}
+		a.store.save()
 	}
 	if s.kind == srcFavorites {
 		if d, ok := ui.Drop[*dragMedia](row); ok {
@@ -250,14 +221,13 @@ func (a *app) sideItem(c *ui.Context, k colors, s source, ic *ui.SVG, label stri
 	return row
 }
 
-// dragMedia is media dragged within the window.
+// dragMedia is media dragged within the window, from the library.
 type dragMedia struct{ ids []string }
 
 func (a *app) boardItem(c *ui.Context, k colors, b *Board) {
 	if a.renaming == b.ID {
 		in := ui.TextInput(c.Key("rename-"+b.ID), &a.draftName).FontSize(13).AutoFocus().Margin(1, 0)
-		done := in.Submitted() || in.FocusLeft()
-		if done {
+		if in.Submitted() || in.FocusLeft() {
 			if a.draftName != "" {
 				b.Name = a.draftName
 				a.store.save()
@@ -269,22 +239,35 @@ func (a *app) boardItem(c *ui.Context, k colors, b *Board) {
 		}
 		return
 	}
-	row := a.sideItem(c, k, source{srcBoard, b.ID}, icBoard, b.Name, len(b.Items))
+	row := a.sideRow(c, k, "board-"+b.ID, icBoard, b.Name, len(b.Items), a.set().LastBoard == b.ID)
+	if row.Clicked() {
+		a.openBoard(b.ID)
+	}
 	if row.DoubleClicked() {
 		a.renaming, a.draftName = b.ID, b.Name
+	}
+	// Media from the library dropped on another wall go onto it.
+	if d, ok := ui.Drop[*dragMedia](row); ok {
+		a.place(b, d.ids, a.emptySpot(b))
+		a.toast(fmt.Sprintf("Added %s to %s", plural(len(d.ids), "item", "items"), b.Name))
+	}
+	if _, ok := ui.DragOver[*dragMedia](row); ok {
+		row.Background(k.accentSoft).Border(1, k.accent)
 	}
 	row.ContextMenu(func(m *ui.Menu) {
 		if m.Item("Rename").Chosen() {
 			a.renaming, a.draftName = b.ID, b.Name
 		}
-		if m.Item("Play Slideshow").Chosen() {
-			var list []*Media
-			for _, it := range b.Items {
-				if md := a.lib.get(it.MediaID); md != nil {
-					list = append(list, md)
-				}
+		if m.Item("Duplicate Wall").Chosen() {
+			nb := a.newBoard(b.Name + " copy")
+			for _, p := range b.Items {
+				p.UID = newUID()
+				nb.Items = append(nb.Items, p)
 			}
-			a.openViewer(list, 0, true)
+			nb.Placed = true
+		}
+		if m.Item("Play Slideshow").Chosen() {
+			a.openViewer(a.boardMedia(b), 0, true)
 		}
 		m.Separator()
 		if m.Item("Delete Wall").Chosen() {
@@ -350,101 +333,47 @@ func (a *app) iconButton(c *ui.Context, key string, ic *ui.SVG, tip string, on b
 
 // ---- Toolbar ----
 
-func (a *app) toolbar(c *ui.Context, k colors) {
+func (a *app) toolbar(c *ui.Context, k colors, b *Board) {
 	bar := c.TitleBar()
 	left := float32(14)
 	if !a.set().Sidebar {
 		left = bar.Left + 8
 	}
-	title, ic := a.title()
-	ui.Row(c).Height(max(bar.Height, 52)).Shrink(0).Padding(0, bar.Right+12, 0, left).Gap(6).AlignItems(ui.Center).DragWindow().Children(func() {
+	right := float32(12)
+	if !a.set().Drawer {
+		right += bar.Right
+	}
+	ui.Row(c).Height(max(bar.Height, 52)).Shrink(0).Padding(0, right, 0, left).Gap(6).AlignItems(ui.Center).DragWindow().Children(func() {
 		if a.iconButton(c, "sidebar", icSidebar, "Toggle Sidebar (⌘\\)", false, k).Clicked() {
 			a.store.Settings.Sidebar = !a.store.Settings.Sidebar
 			a.store.save()
 		}
 		ui.Row(c).Gap(8).AlignItems(ui.Center).MarginLeft(4).MinWidth(0).Shrink(1).Children(func() {
-			ui.Icon(c, ic).Size(16, 16).TextColor(k.muted)
-			ui.Text(c, title).FontSize(15).FontWeight(650).SingleLine()
-			sub := plural(len(a.items), "item", "items")
-			if n := len(a.selection); n > 0 {
-				sub = fmt.Sprintf("%d selected", n)
+			t := ui.Text(c.Key("wall-title"), b.Name).FontSize(15).FontWeight(650).SingleLine().Tooltip("Double-click to rename")
+			if t.DoubleClicked() {
+				a.store.Settings.Sidebar = true
+				a.renaming, a.draftName = b.ID, b.Name
+			}
+			sub := plural(len(b.Items), "item", "items")
+			if n := len(a.cv.sel); n > 0 {
+				sub = fmt.Sprintf("%d of %d selected", n, len(b.Items))
 			}
 			ui.Text(c, sub).FontSize(12).TextColor(k.faint).SingleLine().Shrink(0)
 		})
 		ui.Spacer(c)
-		if len(a.selection) > 0 {
-			a.selectionBar(c, k)
-		}
-		a.searchBox(c, k)
-		a.layoutSwitch(c, k)
-		a.sortMenu(c, k)
 		a.settingsButton(c, k)
-		if a.iconButton(c, "slideshow", icPresent, "Play Slideshow (P)", false, k).Clicked() {
-			a.openViewer(a.items, 0, true)
+		if a.iconButton(c, "slideshow", icPresent, "Present Wall (P)", false, k).Clicked() {
+			a.openViewer(a.boardMedia(b), 0, true)
 		}
-	})
-}
-
-func (a *app) searchBox(c *ui.Context, k colors) {
-	box := ui.Row(c.Key("search-box")).Width(190).Height(30).Padding(0, 8).Gap(6).Radius(8).AlignItems(ui.Center).Background(k.hover)
-	box.Children(func() {
-		ui.Icon(c, icSearch).Size(14, 14).TextColor(k.faint)
-		in := ui.TextInput(c.Key("search"), &a.query).Placeholder("Search").Label("Search").FontSize(13).Grow(1).Bind(&a.search)
-		in.Background(ui.Transparent).Border(0, ui.Transparent).Padding(0)
-		if in.Shortcut(0, ui.KeyEscape) {
-			a.query = ""
-		}
-	})
-}
-
-func (a *app) layoutSwitch(c *ui.Context, k colors) {
-	cur := a.layout()
-	ui.Row(c).Padding(2).Gap(1).Radius(9).Background(k.hover).Children(func() {
-		for i, ic := range layoutIcons {
-			l := Layout(i)
-			if l == LayoutCanvas && a.board() == nil {
-				continue
-			}
-			on := l == cur
-			tip := fmt.Sprintf("%s (%d)", l, i+1)
-			b := ui.ButtonBase(c.Key("layout-"+l.String())).Padding(5, 7).Radius(7).Label(l.String()).Tooltip(tip)
-			if on {
-				b.Background(k.raised).Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.25))
-			} else if b.Hovered() {
-				b.Background(k.hover)
-			}
-			b.Transition(ui.ElementTransition{Colors: true, Shadows: true, Duration: 140 * time.Millisecond})
-			b.Children(func() {
-				col := k.muted
-				if on {
-					col = k.text
-				}
-				ui.Icon(c, ic).Size(16, 16).TextColor(col)
-			})
-			if b.Clicked() {
-				a.setLayout(l)
-			}
-		}
-	})
-}
-
-func (a *app) sortMenu(c *ui.Context, k colors) {
-	b := a.iconButton(c, "sort", icShuffle, "Sort", false, k)
-	b.Menu(func(m *ui.Menu) {
-		for i, name := range sortNames {
-			if m.Item(name).Checked(a.set().Sort == Sort(i)).Chosen() {
-				a.store.Settings.Sort = Sort(i)
-				if Sort(i) == SortShuffle {
-					a.shuffle++
-				}
-				a.store.save()
-			}
+		if a.iconButton(c, "drawer", icDrawer, "Library (⇧⌘L)", a.set().Drawer, k).Clicked() {
+			a.store.Settings.Drawer = !a.store.Settings.Drawer
+			a.store.save()
 		}
 	})
 }
 
 func (a *app) settingsButton(c *ui.Context, k colors) {
-	b := a.iconButton(c, "settings", icSliders, "View Options", a.settings, k)
+	b := a.iconButton(c, "settings", icSliders, "Options", a.settings, k)
 	if b.Clicked() {
 		a.settings = !a.settings
 	}
@@ -452,22 +381,7 @@ func (a *app) settingsButton(c *ui.Context, k colors) {
 		s := &a.store.Settings
 		changed := false
 		ui.Column(c).Width(260).Padding(14).Gap(12).Children(func() {
-			ui.Text(c, "View Options").FontWeight(650).FontSize(13)
-			slider := func(label string, v *float64, lo, hi float64, unit string) {
-				ui.Column(c).Gap(4).Children(func() {
-					ui.Row(c).Children(func() {
-						ui.Text(c, label).FontSize(12).TextColor(k.muted).Grow(1)
-						ui.Text(c, fmt.Sprintf("%.0f%s", *v, unit)).FontSize(12).TextColor(k.faint)
-					})
-					if ui.Slider(c.Key(label), v, lo, hi).Label(label).Changed() {
-						changed = true
-					}
-				})
-			}
-			slider("Tile Size", &s.Density, 120, 520, "")
-			slider("Spacing", &s.Gap, 0, 24, "")
-			slider("Corners", &s.Radius, 0, 24, "")
-			slider("Slideshow", &s.Interval, 2, 15, "s")
+			ui.Text(c, "Options").FontWeight(650).FontSize(13)
 			toggle := func(label string, v *bool) {
 				ui.Row(c).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, label).FontSize(12).Grow(1)
@@ -476,105 +390,23 @@ func (a *app) settingsButton(c *ui.Context, k colors) {
 					}
 				})
 			}
-			toggle("Captions", &s.Captions)
-			toggle("Preview videos on hover", &s.HoverPlay)
-			toggle("Play every video in view", &s.AutoPlay)
+			toggle("Snap to other items", &s.Snap)
+			toggle("Play videos on the wall", &s.AutoPlay)
 			toggle("Ken Burns in slideshows", &s.KenBurns)
 			toggle("Light appearance", &s.Light)
+			ui.Column(c).Gap(4).Children(func() {
+				ui.Row(c).Children(func() {
+					ui.Text(c, "Slideshow").FontSize(12).TextColor(k.muted).Grow(1)
+					ui.Text(c, fmt.Sprintf("%.0fs", s.Interval)).FontSize(12).TextColor(k.faint)
+				})
+				if ui.Slider(c.Key("interval"), &s.Interval, 2, 15).Label("Slideshow").Changed() {
+					changed = true
+				}
+			})
 		})
 		if changed {
 			a.store.save()
 		}
-	})
-}
-
-func (a *app) selectionBar(c *ui.Context, k colors) {
-	ids := a.selected()
-	ui.Row(c).Gap(2).Padding(2).Radius(9).Background(k.accentSoft).MarginRight(6).Children(func() {
-		if a.iconButton(c, "sel-fav", icHeart, "Favorite (F)", false, k).Clicked() {
-			a.toggleFavorite(ids...)
-		}
-		add := a.iconButton(c, "sel-board", icBoard, "Add to Wall", false, k)
-		add.Menu(func(m *ui.Menu) { a.addToBoardMenu(m, ids) })
-		if b := a.board(); b != nil {
-			if a.iconButton(c, "sel-remove", icTrash, "Remove from Wall (⌫)", false, k).Clicked() {
-				a.removeFromBoard(b, ids...)
-				a.selection = map[string]bool{}
-			}
-		}
-		if a.iconButton(c, "sel-clear", icClose, "Clear Selection (Esc)", false, k).Clicked() {
-			a.selection = map[string]bool{}
-		}
-	})
-}
-
-// addToBoardMenu fills a menu of the walls to put media on.
-func (a *app) addToBoardMenu(m *ui.Menu, ids []string) {
-	for _, b := range a.store.Boards {
-		if a.src.kind == srcBoard && a.src.key == b.ID {
-			continue
-		}
-		if m.Item(b.Name).Chosen() {
-			for _, id := range ids {
-				a.addToBoard(b, id, nil)
-			}
-			a.toast(fmt.Sprintf("Added %s to %s", plural(len(ids), "item", "items"), b.Name))
-		}
-	}
-	if len(a.store.Boards) > 0 {
-		m.Separator()
-	}
-	if m.Item("New Wall…").Chosen() {
-		b := a.newBoard("", ids)
-		a.renaming, a.draftName = b.ID, b.Name
-		a.toast(fmt.Sprintf("Created %s with %s", b.Name, plural(len(ids), "item", "items")))
-	}
-}
-
-// ---- Empty states and overlays ----
-
-func (a *app) emptyState(c *ui.Context, k colors, library bool) {
-	ui.Column(c).Grow(1).Center().Gap(14).Padding(40).Children(func() {
-		ui.Box(c).Size(84, 84).Radius(24).Center().Background(k.accentSoft).Children(func() {
-			ui.Icon(c, icLogo).Size(40, 40).TextColor(k.accent)
-		})
-		switch {
-		case library:
-			ui.Text(c, "Your wall is empty").FontSize(22).FontWeight(650)
-			ui.Text(c, "Drop photos, videos or folders anywhere in this window,\nor add a folder to build your library.").TextColor(k.muted).TextAlign(ui.Center).LineHeight(1.5)
-			ui.Row(c).Gap(10).MarginTop(8).Children(func() {
-				if ui.PrimaryButton(c, "Add Folder…").Clicked() {
-					a.chooseFolders()
-				}
-				if ui.Button(c, "Add Files…").Clicked() {
-					a.chooseFiles()
-				}
-			})
-		case a.board() != nil:
-			ui.Text(c, "An empty wall").FontSize(20).FontWeight(650)
-			ui.Text(c, "Drag media from your library onto this wall in the sidebar,\nor drop files here.").TextColor(k.muted).TextAlign(ui.Center).LineHeight(1.5)
-		case a.query != "":
-			ui.Text(c, "Nothing matches “"+a.query+"”").FontSize(18).FontWeight(600)
-		default:
-			ui.Text(c, "Nothing here yet").FontSize(18).FontWeight(600)
-		}
-	})
-}
-
-func (a *app) dropOverlay(c *ui.Context, k colors) {
-	ui.Overlay(c, func() {
-		ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Padding(18).PassThrough().Children(func() {
-			ui.Column(c).Fill().Radius(18).Border(2, k.accent).Background(k.accent.Alpha(0.08)).Center().Gap(10).PassThrough().
-				Transition(ui.ElementTransition{Enter: &ui.Motion{Opacity: 0, Scale: 0.98}}).
-				Children(func() {
-					ui.Icon(c, icPlus).Size(36, 36).TextColor(k.accent)
-					msg := "Drop to add to your library"
-					if b := a.board(); b != nil {
-						msg = "Drop to pin on " + b.Name
-					}
-					ui.Text(c, msg).FontSize(16).FontWeight(600).TextColor(k.accent)
-				})
-		})
 	})
 }
 
@@ -584,32 +416,32 @@ func (a *app) commands() []command.Item {
 	items := []command.Item{
 		{ID: "add-folder", Title: "Add Folder…", Keywords: "open import library", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyO}},
 		{ID: "add-files", Title: "Add Files…", Keywords: "open import photos videos"},
-		{ID: "new-wall", Title: "New Wall", Keywords: "board create moodboard", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyN}},
-		{ID: "slideshow", Title: "Play Slideshow", Keywords: "present play", Shortcut: command.Shortcut{Key: ui.KeyP}},
-		{ID: "shuffle", Title: "Shuffle", Keywords: "random sort"},
+		{ID: "new-wall", Title: "New Wall", Keywords: "board create moodboard canvas", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyN}},
+		{ID: "slideshow", Title: "Present Wall", Keywords: "slideshow play", Shortcut: command.Shortcut{Key: ui.KeyP}},
+		{ID: "drawer", Title: "Toggle Library", Keywords: "drawer media browse", Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyL}},
 		{ID: "sidebar", Title: "Toggle Sidebar", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyBackslash}},
+		{ID: "fit", Title: "Zoom to Fit", Keywords: "view all", Shortcut: command.Shortcut{Mods: ui.Shift, Key: ui.Key1}},
+		{ID: "undo", Title: "Undo", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyZ}},
+		{ID: "redo", Title: "Redo", Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyZ}},
+		{ID: "snap", Title: "Toggle Snapping", Keywords: "guides align"},
+		{ID: "clear-wall", Title: "Clear Wall", Keywords: "remove all empty"},
 		{ID: "theme", Title: "Toggle Light / Dark", Keywords: "appearance theme"},
-		{ID: "captions", Title: "Toggle Captions", Keywords: "names labels"},
-		{ID: "autoplay", Title: "Toggle Play Every Video", Keywords: "autoplay live"},
 		{ID: "fullscreen", Title: "Toggle Full Screen", Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Ctrl, Key: ui.KeyF}},
 		{ID: "rescan", Title: "Rescan Library", Keywords: "refresh reload"},
-		{ID: "select-all", Title: "Select All", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyA}},
-		{ID: "go-all", Title: "Go to All Media", Keywords: "library"},
-		{ID: "go-photos", Title: "Go to Photos"},
-		{ID: "go-videos", Title: "Go to Videos"},
-		{ID: "go-favs", Title: "Go to Favorites"},
 	}
-	for i, n := range layoutNames {
-		if Layout(i) == LayoutCanvas && a.board() == nil {
-			continue
+	for _, g := range toolGroups {
+		for _, t := range g.tools {
+			items = append(items, command.Item{ID: "tool-" + string(t.tool), Title: t.name, Detail: "Arrange", Keywords: "arrange tidy " + g.name})
 		}
-		items = append(items, command.Item{ID: "layout-" + n, Title: n + " Layout", Keywords: "view arrange", Shortcut: command.Shortcut{Key: ui.Key1 + ui.Key(i)}})
+	}
+	for i, n := range orderNames {
+		items = append(items, command.Item{ID: fmt.Sprint("order-", i), Title: "Order by " + n, Detail: "Arrange", Keywords: "sort arrange"})
 	}
 	for _, b := range a.store.Boards {
 		items = append(items, command.Item{ID: "board-" + b.ID, Title: b.Name, Detail: "Wall · " + plural(len(b.Items), "item", "items"), Keywords: "wall board go"})
 	}
 	for _, r := range a.store.Roots {
-		items = append(items, command.Item{ID: "folder-" + r, Title: filepath.Base(r), Detail: r, Keywords: "folder go"})
+		items = append(items, command.Item{ID: "folder-" + r, Title: filepath.Base(r), Detail: r, Keywords: "folder library go"})
 	}
 	return items
 }
@@ -624,54 +456,55 @@ func (a *app) commandPalette(c *ui.Context) {
 
 func (a *app) run(id string) {
 	s := &a.store.Settings
+	b := a.board()
 	switch id {
 	case "add-folder":
 		a.chooseFolders()
 	case "add-files":
 		a.chooseFiles()
 	case "new-wall":
-		b := a.newBoard("", a.selected())
-		a.goTo(source{srcBoard, b.ID})
-		a.renaming, a.draftName = b.ID, b.Name
+		nb := a.newBoard("")
+		s.Sidebar = true
+		a.renaming, a.draftName = nb.ID, nb.Name
 	case "slideshow":
-		a.openViewer(a.items, 0, true)
-	case "shuffle":
-		s.Sort = SortShuffle
-		a.shuffle++
+		a.openViewer(a.boardMedia(b), 0, true)
+	case "drawer":
+		s.Drawer = !s.Drawer
 	case "sidebar":
 		s.Sidebar = !s.Sidebar
+	case "fit":
+		if cm := a.cams[b.ID]; cm != nil {
+			a.flyFit(b, cm, nil)
+		}
+	case "undo":
+		a.undo(b)
+	case "redo":
+		a.redo(b)
+	case "snap":
+		s.Snap = !s.Snap
+	case "clear-wall":
+		if len(b.Items) > 0 {
+			a.checkpoint(b)
+			b.Items = nil
+			a.cv.sel = map[string]bool{}
+			a.toast("Cleared the wall · ⌘Z to undo")
+		}
 	case "theme":
 		s.Light = !s.Light
-	case "captions":
-		s.Captions = !s.Captions
-	case "autoplay":
-		s.AutoPlay = !s.AutoPlay
 	case "fullscreen":
 		a.win.ToggleFullScreen()
 	case "rescan":
 		a.rescan()
-	case "select-all":
-		for _, m := range a.items {
-			a.selection[m.ID] = true
-		}
-	case "go-all":
-		a.goTo(source{srcAll, ""})
-	case "go-photos":
-		a.goTo(source{srcPhotos, ""})
-	case "go-videos":
-		a.goTo(source{srcVideos, ""})
-	case "go-favs":
-		a.goTo(source{srcFavorites, ""})
 	default:
 		switch {
-		case len(id) > 7 && id[:7] == "layout-":
-			for i, n := range layoutNames {
-				if n == id[7:] {
-					a.setLayout(Layout(i))
-				}
-			}
+		case len(id) > 5 && id[:5] == "tool-":
+			a.applyTool(b, Tool(id[5:]))
+		case len(id) > 6 && id[:6] == "order-":
+			var i int
+			fmt.Sscan(id[6:], &i)
+			s.Order = Order(i)
 		case len(id) > 6 && id[:6] == "board-":
-			a.goTo(source{srcBoard, id[6:]})
+			a.openBoard(id[6:])
 		case len(id) > 7 && id[:7] == "folder-":
 			a.goTo(source{srcFolder, id[7:]})
 		}
@@ -679,7 +512,7 @@ func (a *app) run(id string) {
 	a.store.save()
 }
 
-// shortcuts of the window, while no viewer or field takes the keys.
+// shortcuts of the window; the wall's own keys are in canvasKeys.
 func (a *app) shortcuts(c *ui.Context) {
 	if c.Shortcut(ui.Cmd, ui.KeyK) {
 		a.palette.Open = !a.palette.Open
@@ -693,74 +526,20 @@ func (a *app) shortcuts(c *ui.Context) {
 	if c.Shortcut(ui.Cmd, ui.KeyBackslash) {
 		a.run("sidebar")
 	}
+	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyL) {
+		a.run("drawer")
+	}
 	if c.Shortcut(ui.Cmd|ui.Ctrl, ui.KeyF) {
 		a.win.ToggleFullScreen()
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyF) {
+		a.store.Settings.Drawer = true
 		a.search.Focus()
 	}
 	if a.viewer != nil || a.palette.Open || c.FocusTakesText() {
 		return
 	}
-	for i := range layoutNames {
-		if c.Shortcut(0, ui.Key1+ui.Key(i)) {
-			l := Layout(i)
-			if l != LayoutCanvas || a.board() != nil {
-				a.setLayout(l)
-			}
-		}
-	}
-	if c.Shortcut(ui.Cmd, ui.KeyA) {
-		a.run("select-all")
-	}
-	if c.Shortcut(0, ui.KeyEscape) {
-		a.selection = map[string]bool{}
-		a.canvasSel = ""
-	}
 	if c.Shortcut(0, ui.KeyP) {
-		a.openViewer(a.items, 0, true)
+		a.run("slideshow")
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyEqual) || c.Shortcut(0, ui.KeyEqual) {
-		a.store.Settings.Density = min(520, a.store.Settings.Density*1.15)
-		a.store.save()
-	}
-	if c.Shortcut(ui.Cmd, ui.KeyMinus) || c.Shortcut(0, ui.KeyMinus) {
-		a.store.Settings.Density = max(120, a.store.Settings.Density/1.15)
-		a.store.save()
-	}
-	hovered := a.lib.get(a.hoverID)
-	if c.Shortcut(0, ui.KeySpace) || c.Shortcut(0, ui.KeyEnter) {
-		if hovered != nil {
-			a.openViewer(a.items, a.indexOf(hovered.ID), false)
-		} else if ids := a.selected(); len(ids) > 0 {
-			a.openViewer(a.items, a.indexOf(ids[0]), false)
-		}
-	}
-	if c.Shortcut(0, ui.KeyF) {
-		if ids := a.selected(); len(ids) > 0 {
-			a.toggleFavorite(ids...)
-		} else if hovered != nil {
-			a.toggleFavorite(hovered.ID)
-		}
-	}
-	if b := a.board(); b != nil && (c.Shortcut(0, ui.KeyBackspace) || c.Shortcut(0, ui.KeyDelete)) {
-		ids := a.selected()
-		if a.canvasSel != "" {
-			ids = append(ids, a.canvasSel)
-		}
-		if len(ids) > 0 {
-			a.removeFromBoard(b, ids...)
-			a.selection = map[string]bool{}
-			a.canvasSel = ""
-		}
-	}
-}
-
-func (a *app) indexOf(id string) int {
-	for i, m := range a.items {
-		if m.ID == id {
-			return i
-		}
-	}
-	return 0
 }

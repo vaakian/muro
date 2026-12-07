@@ -24,6 +24,7 @@ type playerPool struct {
 	entries map[string]*poolEntry
 	frame   int64
 	limit   int
+	asked   bool // a binding asked for a player since the frame began
 }
 
 func newPlayerPool() *playerPool {
@@ -48,6 +49,7 @@ func (pp *playerPool) get(a *app, key string, m *Media) *ui.VideoPlayer {
 		pp.open(a, key, m, e)
 	}
 	e.used, e.usedAt = pp.frame, time.Now()
+	pp.asked = true
 	if e.p == nil || e.err != nil {
 		return nil
 	}
@@ -68,6 +70,14 @@ func (pp *playerPool) active() int {
 	return n
 }
 
+// peek returns the player under key, without asking for it.
+func (pp *playerPool) peek(key string) *ui.VideoPlayer {
+	if e := pp.entries[key]; e != nil && e.err == nil {
+		return e.p
+	}
+	return nil
+}
+
 // has reports whether there is a player under key, playing or paused.
 func (pp *playerPool) has(key string) bool {
 	e := pp.entries[key]
@@ -84,7 +94,7 @@ func (pp *playerPool) open(a *app, key string, m *Media, e *poolEntry) {
 			if _, err := os.Stat(sdr); err != nil {
 				e.loading = true
 				go a.pics.toneMap(m, func(err error) {
-					a.win.Update(func() {
+					a.post(func() {
 						e.loading = false
 						if pp.entries[key] != e {
 							return
@@ -115,7 +125,7 @@ func (pp *playerPool) open(a *app, key string, m *Media, e *poolEntry) {
 				p, err = ui.NewVideoPlayer(d)
 			}
 		}
-		a.win.Update(func() {
+		a.post(func() {
 			e.loading = false
 			if pp.entries[key] != e {
 				if p != nil {
@@ -142,9 +152,16 @@ func (pp *playerPool) openVideo(path string, e *poolEntry) {
 	e.p = p.SetMuted(true).SetLoop(true)
 }
 
-// tick starts a frame, and sweep ends it: players no frame asked for in
-// the last moment close, and their sound with them.
-func (pp *playerPool) tick() { pp.frame++ }
+// tick starts a frame as the state changes, and sweep ends it: players no
+// binding asked for in the last moment close, and their sound with them.
+// A frame no binding asked in yet goes on, so that changes coming at once
+// count as one.
+func (pp *playerPool) tick() {
+	if pp.asked {
+		pp.frame++
+		pp.asked = false
+	}
+}
 
 // sweep closes the players not asked for lately, and returns whether some
 // wait to close, for the view to look again.

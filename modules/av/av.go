@@ -53,6 +53,13 @@ type Player interface {
 	SetMuted(muted bool)
 	// SetLoop plays it again from the start as it ends.
 	SetLoop(loop bool)
+	// SetTurn turns the video by degrees clockwise about its center, and
+	// mirrors it left to right when flip, for a view standing upright over
+	// the bounds of a turned box: the video then covers the largest box of
+	// aspect (its width over its height) that turns within the view's
+	// bounds. An aspect of 0 fits the video upright into the bounds, as
+	// it is at first.
+	SetTurn(degrees float64, flip bool, aspect float64)
 	// State tells where the player is.
 	State() PlayerState
 	// OnChange calls f as the state changes, and a few times a second as
@@ -64,6 +71,8 @@ type Player interface {
 type PlayerState struct {
 	// Ready says it can play: the duration and the size are known.
 	Ready bool
+	// Shown says a frame shows in the view.
+	Shown bool
 	// Playing says it plays now, and Ended that it got to the end.
 	Playing bool
 	Ended   bool

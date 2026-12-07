@@ -19,7 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -84,13 +84,14 @@ type Pictures struct {
 	dir     string
 	entries map[picKey]*picEntry
 	frame   int64
+	asked   bool // a binding asked for a picture since the frame began
 
 	mu    sync.Mutex
 	cond  *sync.Cond
 	stack []*picEntry // newest last: what the view asked for last comes first
 
 	results chan picResult
-	win     *mygo.Window
+	post    func(func()) // runs on the main thread, and shows what changed
 	// colored counts the colors found since the index was saved.
 	colored int
 }
@@ -113,9 +114,10 @@ func newPictures(cacheDir string) *Pictures {
 	return p
 }
 
-// start runs the workers, which hand pictures to win.
-func (p *Pictures) start(win *mygo.Window) {
-	p.win = win
+// start runs the workers, which hand pictures to the main thread through
+// post.
+func (p *Pictures) start(post func(func())) {
+	p.post = post
 	n := clamp(runtime.NumCPU()-2, 2, 6)
 	for range n {
 		go p.work()
@@ -123,8 +125,14 @@ func (p *Pictures) start(win *mygo.Window) {
 	go p.deliver()
 }
 
-// tick marks a new frame of the view, for the cache to know what it uses.
+// tick marks a new frame of the view as the state changes, for the cache
+// to know what it uses. A frame no binding asked in yet goes on, so that
+// changes coming at once count as one.
 func (p *Pictures) tick() {
+	if !p.asked {
+		return
+	}
+	p.asked = false
 	p.frame++
 	p.evict()
 }
@@ -149,6 +157,7 @@ func (p *Pictures) get(m *Media, size picSize) *ui.Bitmap {
 	} else {
 		e.wanted.Store(now)
 	}
+	p.asked = true
 	if e.lastUse != p.frame {
 		e.lastUse = p.frame
 		e.uses++
@@ -250,7 +259,7 @@ func (p *Pictures) deliver() {
 				break collect
 			}
 		}
-		p.win.Update(func() {
+		p.post(func() {
 			for _, r := range batch {
 				if p.entries[r.e.key] != r.e {
 					continue
@@ -683,19 +692,28 @@ func orient(img *image.RGBA, o int) *image.RGBA {
 
 // placeholderColor is a muted color for a tile whose picture is on its
 // way, the same for a file each time.
-func placeholderColor(id string, dark bool) ui.Color {
+// It follows the look the window shows, in one of 24 hues: the colors that
+// follow it are few.
+func placeholderColor(id string) s.Color {
 	var h uint32
 	for i := 0; i < len(id); i++ {
 		h = h*31 + uint32(id[i])
 	}
-	hue := float64(h%360) / 360
-	l := 0.20
-	if !dark {
-		l = 0.88
+	k := h % placeholderHues
+	if c := placeholderColors[k]; c != (s.Color{}) {
+		return c
 	}
-	r, g, b := hsl(hue, 0.18, l)
-	return ui.RGB(r, g, b)
+	hue := float64(k) / placeholderHues
+	lr, lg, lb := hsl(hue, 0.18, 0.88)
+	dr, dg, db := hsl(hue, 0.18, 0.20)
+	c := s.LightDark(s.RGB(lr, lg, lb), s.RGB(dr, dg, db))
+	placeholderColors[k] = c
+	return c
 }
+
+const placeholderHues = 24
+
+var placeholderColors [placeholderHues]s.Color
 
 func hsl(h, s, l float64) (uint8, uint8, uint8) {
 	f := func(n float64) uint8 {

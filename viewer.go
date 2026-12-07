@@ -2,58 +2,66 @@ package main
 
 import (
 	"fmt"
-	"github.com/egoist/mygo/i18n"
-	msg "github.com/vaakian/muro/locales"
 	"math"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/i18n"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/video"
+	msg "github.com/vaakian/muro/locales"
 )
 
 // viewer shows one item at a time over the window, large: pictures to zoom
 // into, videos with their sound and controls, a strip of the others, and
 // slideshows.
 type viewer struct {
+	a    *app
 	list []*Media
 	idx  int
 
 	zoom       float32
 	panX, panY float32
+	drag       *ui.Point // where a drag panning the zoomed picture was
 
 	player    vplayer
-	playerFor string
+	playerFor int // the index the player is of, or -1
 	playerErr error
 	muted     bool
-	volume    float64
+	volume    *ui.Signal[float64]
 	loop      bool
 
 	info        bool
 	chromeUntil time.Time
-	lastPtr     ui.Point
+	hiding      bool // a timer hides the chrome
 
 	slideshow bool
-	slideAt   time.Time // when the item of the slideshow showed
+	slideFor  time.Duration       // how long the item of the slideshow showed
+	progress  *ui.Signal[float32] // of the slideshow's item, 0 to 1
+	clock     *ui.Signal[int]     // moves as the system's player plays
 
 	opened time.Time
 	dir    float32 // which way the last step went
-	moved  bool    // the item changed this frame, for the strip to follow
-	film   ui.ScrollState
+	film   *ui.ScrollState
 }
 
-func newViewer(list []*Media, idx int) *viewer {
+func newViewer(a *app, list []*Media, idx int) *viewer {
 	return &viewer{
+		a:           a,
 		list:        list,
 		idx:         idx,
 		zoom:        1,
-		volume:      0.8,
+		playerFor:   -1,
+		volume:      ui.NewSignal(0.8),
+		progress:    ui.NewSignal[float32](0),
+		clock:       ui.NewSignal(0),
+		film:        ui.NewScrollState(),
 		opened:      time.Now(),
-		slideAt:     time.Now(),
 		chromeUntil: time.Now().Add(3 * time.Second),
-		moved:       true,
+		dir:         1,
 	}
 }
 
@@ -78,8 +86,9 @@ func (v *viewer) go_(i int) {
 	}
 	v.idx = i
 	v.zoom, v.panX, v.panY = 1, 0, 0
-	v.slideAt = time.Now()
-	v.moved = true
+	v.slideFor = 0
+	v.progress.Set(0)
+	v.ensurePlayer()
 }
 
 func (v *viewer) close() {
@@ -92,205 +101,263 @@ func (v *viewer) close() {
 // ensurePlayer opens the player of the current item, when it is a video,
 // and closes that of the item before: the system's for HDR, which shows
 // it in HDR, else native UI's.
-func (v *viewer) ensurePlayer(a *app) vplayer {
-	m := v.cur()
-	if v.playerFor == m.ID {
-		return v.player
+func (v *viewer) ensurePlayer() {
+	a := v.a
+	if v.playerFor == v.idx {
+		return
 	}
 	if v.player != nil {
 		v.player.Close()
 		v.player = nil
 	}
-	v.playerFor, v.playerErr = m.ID, nil
-	switch m.Kind {
-	case KindVideo:
-		if view := a.hdrView(); m.HDR && view != nil {
-			view.Load(m.Path)
-			v.player = &hdrPlayer{view: view}
-		} else {
-			p, err := video.Open(m.Path)
-			if err != nil {
-				v.playerErr = err
-				return nil
-			}
-			v.player = uiPlayer{p}
-		}
-		v.player.setVolume(v.volume)
-		v.player.setMuted(v.muted)
-		v.player.setLoop(v.loop && !v.slideshow)
-		if hp, ok := v.player.(*hdrPlayer); ok {
-			hp.Play()
-		}
-	case KindAnimated:
-		// The pool decodes GIFs; the viewer takes its own from it.
-		if p := a.play.get(a, m.ID, m); p != nil {
-			return uiPlayer{p}
-		}
-		return nil
-	}
-	if v.player == nil {
-		return nil
-	}
-	return v.player
-}
-
-func (a *app) viewerView(c *ui.Context, k colors) {
-	v := a.viewer
-	if v.idx >= len(v.list) {
-		a.closeViewer()
+	m := v.cur()
+	v.playerFor, v.playerErr = v.idx, nil
+	if m.Kind != KindVideo {
 		return
 	}
-	m := v.cur()
-	now := time.Now()
-	white := ui.RGB(255, 255, 255)
-	chrome := now.Before(v.chromeUntil) || v.info || (m.Kind == KindVideo && v.player != nil && !v.player.Playing())
-	if !chrome {
-		// The pointer hides with the chrome, as in a film.
+	if view := a.hdrView(); m.HDR && view != nil {
+		view.Load(m.Path)
+		v.player = &hdrPlayer{view: view}
 	} else {
-		c.After(time.Until(v.chromeUntil) + 50*time.Millisecond)
-	}
-
-	player := v.ensurePlayer(a)
-	if hp, ok := v.player.(*hdrPlayer); ok {
-		hp.refresh()
-	}
-	if v.player != nil {
-		if err := v.player.Err(); err != nil {
+		p, err := video.Open(m.Path)
+		if err != nil {
 			v.playerErr = err
+			return
 		}
+		v.player = uiPlayer{p}
 	}
+	v.player.setVolume(v.volume.Peek())
+	v.player.setMuted(v.muted)
+	v.player.setLoop(v.loop && !v.slideshow)
+	v.player.Play()
+}
+
+// chrome reports whether the bars and arrows show: for a moment after the
+// pointer moves, while the info shows, and while a video is paused.
+func (v *viewer) chrome() bool {
+	if time.Now().Before(v.chromeUntil) || v.info {
+		return true
+	}
+	return v.cur().Kind == KindVideo && v.player != nil && !v.player.Playing()
+}
+
+// wake shows the chrome for a moment.
+func (v *viewer) wake() {
+	v.chromeUntil = time.Now().Add(2500 * time.Millisecond)
+	v.hideLater()
+}
+
+// hideLater has the window look again as the chrome's moment ends.
+func (v *viewer) hideLater() {
+	a := v.a
+	if v.hiding || a.c == nil {
+		return
+	}
+	v.hiding = true
+	a.c.After(time.Until(v.chromeUntil)+50*time.Millisecond, func() {
+		v.hiding = false
+		if a.viewer != v {
+			return
+		}
+		if time.Now().Before(v.chromeUntil) {
+			v.hideLater()
+			return
+		}
+		a.dirty()
+	})
+}
+
+// refreshHDR reads the state of the system's player as it tells of a
+// change: the window looks again as it starts, stops or fails, and the
+// clock moves as it plays.
+func (v *viewer) refreshHDR() {
+	hp, ok := v.player.(*hdrPlayer)
+	if !ok {
+		return
+	}
+	was := hp.st
+	hp.refresh()
+	st := hp.st
+	if v.slideshow && st.Ended && !was.Ended {
+		v.step(1)
+		v.a.dirty()
+		return
+	}
+	if st.Ready != was.Ready || st.Playing != was.Playing || st.Ended != was.Ended || st.Error != was.Error || st.Rate != was.Rate {
+		v.a.dirty()
+	}
+	v.clock.Set(v.clock.Peek() + 1)
+}
+
+var (
+	viewerIcon   = s.Of(s.Padding(6), s.Radius(7), s.NoShrink(true), s.Hover(s.Background(s.RGBA(255, 255, 255, 0.12))), s.Pressed(s.Background(s.RGBA(255, 255, 255, 0.18))))
+	viewerIconOn = s.Of(s.Background(s.RGBA(255, 255, 255, 0.16)), s.Hover(s.Background(s.RGBA(255, 255, 255, 0.2))))
+	dimWhite     = s.RGBA(255, 255, 255, 0.7)
+	viewerInset  = s.Of(s.Position(s.Absolute), s.Top(56), s.Left(24), s.Right(24), s.Bottom(24))
+)
+
+// viewerButton is an icon button of the viewer, light over its dark.
+func (a *app) viewerButton[I ui.SVGValue, T ui.StringValue](ic I, tip T, on func() bool) ui.Element {
+	b := ui.ButtonBase().Label(tip).Tooltip(tip).Group().Style(viewerIcon)
+	if on != nil {
+		b.Style(s.When(a.is(on), viewerIconOn))
+	}
+	return b.Children(func() {
+		ui.Icon(ic).Style(s.Width(17), s.Height(17), s.TextColor(dimWhite), s.GroupHover(s.TextColor(white)))
+	})
+}
+
+// viewerView shows the viewer open, anew for each opening.
+func (a *app) viewerView() {
+	rebuild(a, func() *viewer { return a.viewer }, func(v *viewer) {
+		if v != nil {
+			a.viewerOf(v)
+		}
+	})
+}
+
+func (a *app) viewerOf(v *viewer) {
+	c := a.c
+	v.hideLater()
 
 	// The pictures around the current one, so that stepping shows them at
 	// once.
-	for _, d := range []int{1, -1, 2} {
-		j := (v.idx + d + len(v.list)) % len(v.list)
-		a.pics.prefetch(v.list[j], picLarge)
-	}
+	ui.Effect(func() {
+		a.r()
+		if a.viewer != v || len(v.list) == 0 {
+			return
+		}
+		for _, d := range []int{1, -1, 2} {
+			j := (v.idx + d + len(v.list)) % len(v.list)
+			a.pics.prefetch(v.list[j], picLarge)
+		}
+	})
 
-	// Slideshows go on by themselves.
-	var progress float32
-	if v.slideshow {
+	// Slideshows go on by themselves; a video's goes on as it ends.
+	slides := ui.OnFrame(func(f ui.Frame) bool {
+		if a.viewer != v || !v.slideshow {
+			v.progress.Set(0)
+			return false
+		}
+		if v.cur().Kind == KindVideo && v.player != nil {
+			return true
+		}
 		interval := time.Duration(a.set().Interval * float64(time.Second))
-		switch {
-		case m.Kind == KindVideo && player != nil:
-			if player.Ended() || v.playerErr != nil {
-				v.step(1)
-			}
-			progress = 0
-		default:
-			el := now.Sub(v.slideAt)
-			progress = float32(el.Seconds() / interval.Seconds())
-			if el >= interval {
-				v.step(1)
-				progress = 0
-			}
-			c.AnimationFrame()
+		v.slideFor += f.Delta
+		el := v.slideFor
+		if el >= interval {
+			v.step(1)
+			a.dirty()
+			return true
 		}
-	}
+		v.progress.Set(float32(el.Seconds() / interval.Seconds()))
+		return true
+	})
+	ui.Watch(a.is(func() bool { return v.slideshow }), func(on, _ bool) {
+		if on {
+			slides.Start()
+		}
+	})
 
-	v.keys(c, a)
-	if a.viewer == nil {
-		return
-	}
-	m = v.cur()
+	v.keys()
 
-	ui.Overlay(c, func() {
-		backdrop := ui.Box(c.Key("viewer")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(5, 5, 7, 0.985)).
-			Transition(ui.ElementTransition{Enter: &ui.Motion{Opacity: 0}, Duration: 220 * time.Millisecond})
-		if x, y, ok := backdrop.PointerPosition(); ok && (x != v.lastPtr.X || y != v.lastPtr.Y) {
-			v.lastPtr = ui.Point{X: x, Y: y}
-			v.chromeUntil = now.Add(2500 * time.Millisecond)
-		}
-		if !chrome && v.slideshow {
-			backdrop.Cursor(ui.CursorNone)
-		}
+	ui.Overlay(func() {
+		backdrop := ui.Box().Style(absFill, s.Background(s.RGBA(5, 5, 7, 0.985)),
+			s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)),
+			ui.Animate(&ui.Transition{Opacity: true, Animation: ui.Animation{Duration: 220 * time.Millisecond}}),
+			a.dyn(func() s.Attr { return s.When(v.slideshow && !v.chrome(), s.Cursor(s.CursorNone)) }))
+		backdrop.OnPointerMove(func(x, y float32) {
+			// The chrome shows as the pointer moves, and hides as it rests.
+			if !time.Now().Before(v.chromeUntil) {
+				v.wake()
+				a.dirty()
+				return
+			}
+			v.wake()
+		})
 		backdrop.Children(func() {
-			ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-				ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-					a.viewerStage(c, k, v, m, player, progress)
-					if !v.slideshow || chrome {
-						a.filmstrip(c, k, v)
-					}
+			ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+					a.viewerStage(v)
+					a.show(func() bool { return len(v.list) > 1 && (!v.slideshow || v.chrome()) }, func() { a.filmstrip(v) })
 				})
-				if v.info {
-					a.infoPanel(c, k, m)
-				}
-			})
-			// The bar along the top.
-			bar := c.TitleBar()
-			top := ui.Row(c).Absolute().Top(0).Left(0).Right(b2f(v.info, 300, 0)).Height(max(bar.Height, 52)).
-				Padding(0, bar.Right+14, 0, bar.Left+14).Gap(6).AlignItems(ui.Center).DragWindow().
-				LinearGradient(ui.LinearGradient{Angle: 180, From: ui.RGBA(0, 0, 0, 0.55), To: ui.RGBA(0, 0, 0, 0)})
-			if !chrome {
-				top.Opacity(0).IgnoreInput(true)
-			}
-			top.Transition(ui.ElementTransition{Colors: true, Duration: 200 * time.Millisecond})
-			top.Children(func() {
-				ui.Column(c).Gap(1).MinWidth(0).Shrink(1).Children(func() {
-					ui.Text(c, m.Name).FontSize(13).FontWeight(600).TextColor(white).SingleLine()
-					ui.Text(c, msg.ViewerCounter(v.idx+1, len(v.list))).FontSize(11).TextColor(ui.RGBA(255, 255, 255, 0.55)).FontFeatures("tnum")
+				a.show(func() bool { return v.info }, func() {
+					rebuild(a, func() int { return v.idx }, func(int) { a.infoPanel(v.cur()) })
 				})
-				_, nativeHDR := v.player.(*hdrPlayer)
-				if (m.Kind == KindVideo && nativeHDR) || a.photoIsHDR(m) {
-					ui.Text(c, msg.Hdr()).FontSize(10).FontWeight(700).LetterSpacing(0.6).TextColor(ui.RGB(255, 214, 102)).
-						Padding(2, 6).Radius(5).Border(1, ui.RGBA(255, 214, 102, 0.55)).Shrink(0).MarginLeft(4)
-				}
-				ui.Spacer(c)
-				dk := k
-				dk.muted, dk.text, dk.hover, dk.accentSoft = ui.RGBA(255, 255, 255, 0.75), white, ui.RGBA(255, 255, 255, 0.12), ui.RGBA(255, 255, 255, 0.16)
-				if m.Kind != KindVideo {
-					if a.iconButton(c, "v-zoomout", icZoomOut, tip(msg.ZoomOut(), "−"), false, dk).Clicked() {
-						v.setZoom(v.zoom / 1.4)
-					}
-					if a.iconButton(c, "v-zoomin", icZoomIn, tip(msg.ZoomIn(), "+"), false, dk).Clicked() {
-						v.setZoom(v.zoom * 1.4)
-					}
-				}
-				ic := icPresent
-				if v.slideshow {
-					ic = icPause
-				}
-				if a.iconButton(c, "v-slides", ic, tip(msg.Slideshow(), "S"), v.slideshow, dk).Clicked() {
-					v.toggleSlideshow()
-				}
-				fav := icHeart
-				if a.store.Favorites[m.ID] {
-					fav = icHeartOn
-				}
-				if a.iconButton(c, "v-fav", fav, tip(msg.Favorite(), "F"), a.store.Favorites[m.ID], dk).Clicked() {
-					a.toggleFavorite(m.ID)
-				}
-				add := a.iconButton(c, "v-board", icBoard, msg.AddToWall(), false, dk)
-				add.Menu(func(mn *ui.Menu) { a.addToBoardMenu(mn, []string{m.ID}) })
-				if a.iconButton(c, "v-reveal", icReveal, msg.RevealInFinder(), false, dk).Clicked() {
-					a.reveal(m)
-				}
-				if a.iconButton(c, "v-info", icInfo, tip(msg.Info(), "I"), v.info, dk).Clicked() {
-					v.info = !v.info
-				}
-				fs := icExpand
-				if a.fullScreen() {
-					fs = icShrink
-				}
-				if a.iconButton(c, "v-fs", fs, tip(msg.FullScreen(), "⌃⌘F"), false, dk).Clicked() {
-					a.win.ToggleFullScreen()
-				}
-				if a.iconButton(c, "v-close", icClose, tip(msg.Close(), "Esc"), false, dk).Clicked() {
-					a.closeViewer()
-				}
 			})
+			a.viewerBar(v)
 			// A slideshow's progress, a hairline along the top.
-			if v.slideshow && progress > 0 {
-				ui.Box(c).Absolute().Top(0).Left(0).Height(2).WidthPercent(clamp(progress, 0, 1) * 100).Background(k.accent.Alpha(0.9))
-			}
+			ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Height(2), s.Background(pal.accent.Alpha(0.9)),
+				s.Width(func() s.Length { return s.Percent(clamp(v.progress.Get(), 0, 1) * 100) }))
 		})
 	})
-	v.moved = false
+	_ = c
+}
+
+// viewerBar is the bar along the top: the name and the item's buttons.
+func (a *app) viewerBar(v *viewer) {
+	bar := a.c.TitleBar()
+	top := ui.Row().DragWindow().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Gap(6), s.Align(s.Center),
+		ui.GradientFill(ui.LinearGradient{Angle: 180, From: s.RGBA(0, 0, 0, 0.55), To: s.RGBA(0, 0, 0, 0)}),
+		ui.Animate(&ui.Transition{Opacity: true, Animation: ui.Animation{Duration: 200 * time.Millisecond}}),
+		a.dyn(func() s.Attr {
+			b := bar.Get()
+			return s.Of(s.Right(b2f(v.info, 300, 0)), s.Height(max(b.Height, 52)), s.Padding(0, b.Right+14, 0, b.Left+14),
+				s.Opacity(b2f(v.chrome(), 1, 0)))
+		}))
+	top.PassThrough(a.is(func() bool { return !v.chrome() }))
+	cur := func() *Media { a.r(); return v.cur() }
+	top.Children(func() {
+		ui.Column().Style(s.Gap(1), s.MinWidth(0), s.Shrink(1)).Children(func() {
+			ui.Text(func() string { return cur().Name }).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(white), s.SingleLine(true))
+			ui.Text(a.str(func() string { return msg.ViewerCounter(v.idx+1, len(v.list)) })).
+				Style(s.FontSize(11), s.TextColor(s.RGBA(255, 255, 255, 0.55)), s.FontFeatures("tnum"))
+		})
+		a.show(func() bool {
+			m := v.cur()
+			_, nativeHDR := v.player.(*hdrPlayer)
+			return (m.Kind == KindVideo && nativeHDR) || a.photoIsHDR(m)
+		}, func() {
+			gold := s.RGB(255, 214, 102)
+			ui.Text(msg.Hdr()).Style(s.FontSize(10), s.FontWeight(700), s.LetterSpacing(0.6), s.TextColor(gold),
+				s.Padding(2, 6), s.Radius(5), s.BorderWidth(1), s.BorderColor(gold.Alpha(0.55)), s.NoShrink(true), s.MarginLeft(4))
+		})
+		ui.Spacer()
+		a.show(func() bool { return v.cur().Kind != KindVideo }, func() {
+			a.viewerButton(icZoomOut, tip(msg.ZoomOut(), "−"), nil).OnClick(a.do(func() { v.setZoom(v.zoom / 1.4) }))
+			a.viewerButton(icZoomIn, tip(msg.ZoomIn(), "+"), nil).OnClick(a.do(func() { v.setZoom(v.zoom * 1.4) }))
+		})
+		a.viewerButton(func() *ui.SVG {
+			if a.is(func() bool { return v.slideshow })() {
+				return icPause
+			}
+			return icPresent
+		}, tip(msg.Slideshow(), "S"), func() bool { return v.slideshow }).OnClick(a.do(v.toggleSlideshow))
+		fav := func() bool { return a.store.Favorites[v.cur().ID] }
+		a.viewerButton(func() *ui.SVG {
+			if a.is(fav)() {
+				return icHeartOn
+			}
+			return icHeart
+		}, tip(msg.Favorite(), "F"), fav).OnClick(a.do(func() { a.toggleFavorite(v.cur().ID) }))
+		a.viewerButton(icBoard, msg.AddToWall(), nil).Menu(func(mn *ui.Menu) { a.addToBoardMenu(mn, []string{v.cur().ID}) })
+		a.viewerButton(icReveal, msg.RevealInFinder(), nil).OnClick(func() { a.reveal(v.cur()) })
+		a.viewerButton(icInfo, tip(msg.Info(), "I"), func() bool { return v.info }).OnClick(a.do(func() { v.info = !v.info }))
+		a.viewerButton(func() *ui.SVG {
+			a.r()
+			if a.fullScreen() {
+				return icShrink
+			}
+			return icExpand
+		}, tip(msg.FullScreen(), "⌃⌘F"), nil).OnClick(a.do(func() { a.win.ToggleFullScreen() }))
+		a.viewerButton(icClose, tip(msg.Close(), "Esc"), nil).OnClick(a.do(a.closeViewer))
+	})
 }
 
 func (v *viewer) toggleSlideshow() {
 	v.slideshow = !v.slideshow
-	v.slideAt = time.Now()
+	v.slideFor = 0
+	v.progress.Set(0)
 	if v.player != nil {
 		v.player.setLoop(v.loop && !v.slideshow)
 	}
@@ -304,182 +371,277 @@ func (v *viewer) setZoom(z float32) {
 }
 
 // viewerStage is the picture or the video, with the arrows by its sides.
-func (a *app) viewerStage(c *ui.Context, k colors, v *viewer, m *Media, player vplayer, progress float32) {
-	white := ui.RGB(255, 255, 255)
-	stage := ui.Box(c.Key("stage")).Grow(1).MinHeight(0).Clip()
-	sb := stage.Bounds()
-	stage.HandleInput(func(ev ui.InputEvent) bool {
-		if m.Kind == KindVideo {
+func (a *app) viewerStage(v *viewer) {
+	var stage ui.Element
+	size := func() ui.Rect {
+		if stage.Valid() {
+			b := stage.Bounds()
+			return ui.Rect{W: b.W, H: b.H}
+		}
+		return ui.Rect{}
+	}
+	stage = ui.Box().Ref(&stage).Style(s.Grow(1), s.MinHeight(0), s.Overflow(s.Clip),
+		a.dyn(func() s.Attr { return s.When(v.zoom > 1, s.Cursor(s.CursorGrab)) }))
+	stage.OnPinch(func(p ui.Pinch) {
+		if v.cur().Kind == KindVideo {
+			return
+		}
+		v.zoomAt(p.Scale, p.X, p.Y, size())
+		a.dirty()
+	})
+	stage.OnScroll(actOK(a, func(ev ui.ScrollEvent) bool {
+		if v.cur().Kind == KindVideo {
 			return false
 		}
-		switch ev.Kind {
-		case ui.InputZoom:
-			v.zoomAt(ev.Scale, ev.X, ev.Y, sb)
+		sb := size()
+		if ev.Mods&(ui.Cmd|ui.Ctrl) != 0 || !ev.Precise {
+			f := float32(math.Pow(1.0025, float64(-ev.DY)))
+			if !ev.Precise {
+				f = b2f(ev.DY < 0, 1.25, 0.8)
+			}
+			v.zoomAt(f, ev.X, ev.Y, sb)
 			return true
-		case ui.InputScroll:
-			if ev.Mods&(ui.Cmd|ui.Ctrl) != 0 || !ev.Precise {
-				f := float32(math.Pow(1.0025, float64(-ev.DY)))
-				if !ev.Precise {
-					f = b2f(ev.DY < 0, 1.25, 0.8)
-				}
-				v.zoomAt(f, ev.X, ev.Y, sb)
-				return true
+		}
+		if v.zoom > 1 {
+			v.panX -= ev.DX
+			v.panY -= ev.DY
+			v.clampPan(sb)
+			return true
+		}
+		// A swipe sideways steps, as a touchpad flicks through photos.
+		if !ev.Momentum && abs(ev.DX) > 30 && abs(ev.DX) > 2*abs(ev.DY) {
+			if ev.DX > 0 {
+				v.step(1)
+			} else {
+				v.step(-1)
 			}
-			if v.zoom > 1 {
-				v.panX -= ev.DX
-				v.panY -= ev.DY
-				v.clampPan(sb)
-				return true
-			}
-			// A swipe sideways steps, as a touchpad flicks through photos.
-			if !ev.Momentum && math.Abs(float64(ev.DX)) > 30 && math.Abs(float64(ev.DX)) > 2*math.Abs(float64(ev.DY)) {
-				if ev.DX > 0 {
-					v.step(1)
-				} else {
-					v.step(-1)
-				}
-				return true
-			}
+			return true
 		}
 		return false
+	}))
+	stage.OnPointer(func(ev ui.PointerEvent) {
+		m := v.cur()
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button != 0 {
+				return
+			}
+			if ev.Clicks == 2 && m.Kind != KindVideo {
+				if v.zoom > 1 {
+					v.setZoom(1)
+				} else {
+					v.zoomAt(2.5, ev.X, ev.Y, size())
+				}
+				v.drag = nil
+				a.dirty()
+				return
+			}
+			v.drag = &ui.Point{X: ev.X, Y: ev.Y}
+		case ui.PointerMove:
+			if v.drag != nil && v.zoom > 1 {
+				v.panX += ev.X - v.drag.X
+				v.panY += ev.Y - v.drag.Y
+				v.drag = &ui.Point{X: ev.X, Y: ev.Y}
+				v.clampPan(size())
+				a.dirty()
+			}
+		case ui.PointerRelease:
+			d := v.drag
+			v.drag = nil
+			// Clicking a video plays and pauses it.
+			if d != nil && m.Kind == KindVideo && v.player != nil && ev.Clicks <= 1 && abs(ev.X-d.X) < 4 && abs(ev.Y-d.Y) < 4 {
+				togglePlay(v.player)
+				v.wake()
+				a.dirty()
+			}
+		case ui.PointerCancel:
+			v.drag = nil
+		}
 	})
-	if dx, dy, held := stage.Dragged(); held && v.zoom > 1 {
-		v.panX += dx
-		v.panY += dy
-		v.clampPan(sb)
-	}
-	if v.zoom > 1 {
-		stage.Cursor(ui.CursorGrab)
-	}
-	if stage.DoubleClicked() && m.Kind != KindVideo {
-		if v.zoom > 1 {
-			v.setZoom(1)
-		} else {
-			x, y, _ := stage.PointerPosition()
-			v.zoomAt(2.5, x, y, sb)
-		}
-	}
 	stage.Children(func() {
-		// The item, keyed, so that stepping slides one out and the next in.
-		enter := &ui.Motion{X: 60 * v.dir, Opacity: 0}
-		exit := &ui.Motion{X: -60 * v.dir, Opacity: 0}
-		if v.slideshow {
-			enter, exit = &ui.Motion{Opacity: 0, Scale: 1.02}, &ui.Motion{Opacity: 0}
-		}
-		tr := ui.ElementTransition{Enter: enter, Exit: exit, Duration: 320 * time.Millisecond, Ease: ui.EaseOut}
-		if v.slideshow {
-			tr.Duration = 900 * time.Millisecond
-			tr.Ease = ui.EaseInOut
-		}
-		item := ui.Box(c.Key(m.ID)).Absolute().Top(0).Left(0).Right(0).Bottom(0).Padding(56, 24, 24, 24).Transition(tr)
-		item.Children(func() {
-			switch {
-			case m.Kind.moves() && player != nil:
-				if !player.Ready() {
-					if bmp := a.pics.get(m, picLarge); bmp != nil {
-						ui.Image(c, bmp).Fill().Fit(ui.Contain)
-					}
-				}
-				switch p := player.(type) {
-				case uiPlayer:
-					ui.Video(c, p.VideoPlayer).Absolute().Top(56).Left(24).Right(24).Bottom(24).Fit(ui.Contain)
-				case *hdrPlayer:
-					ui.NativeView(c, p.view).Absolute().Top(56).Left(24).Right(24).Bottom(24)
-				}
-				if !player.Ready() && v.playerErr == nil {
-					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Children(func() { ui.Spinner(c) })
-				}
-			default:
-				// An HDR photo shows in the system's view, as bright as the
-				// screen allows, unless zoomed or pushed in by Ken Burns.
-				if a.photoIsHDR(m) && v.zoom <= 1.01 && !(v.slideshow && a.set().KenBurns) {
-					if view := a.photoView(); view != nil {
-						view.Load(m.Path)
-						ui.NativeView(c, view).Absolute().Top(56).Left(24).Right(24).Bottom(24)
-						break
-					}
-				}
-				bmp := a.pics.get(m, picFull)
-				if bmp == nil {
-					if a.pics.failed(m, picFull) {
-						ui.Column(c).Fill().Center().Gap(8).Children(func() {
-							ui.Icon(c, icImage).Size(40, 40).TextColor(ui.RGBA(255, 255, 255, 0.4))
-							ui.Text(c, msg.CantShow()).TextColor(ui.RGBA(255, 255, 255, 0.6))
-						})
-					} else {
-						ui.Box(c).Fill().Center().Children(func() { ui.Spinner(c) })
-					}
-					break
-				}
-				img := ui.Image(c.Key("pic"), bmp).Fill().Fit(ui.Contain)
-				z := v.zoom
-				tx, ty := v.panX, v.panY
-				if v.slideshow && a.set().KenBurns && m.Kind == KindImage {
-					// A slow push in, each picture its own way.
-					p := clamp(progress, 0, 1.2)
-					z *= 1 + 0.07*p
-					dir := float32(len(m.ID)%2*2 - 1)
-					tx += dir * 18 * p
-					ty += -10 * p
-				}
-				img.Scale(z, z).Translate(tx, ty)
-				if time.Since(v.opened) < 120*time.Millisecond {
-					img.Transition(ui.ElementTransition{Match: picMatch{m.ID}, Fly: true, Animation: &ui.Snappy})
-				}
-			}
-			if m.Kind == KindVideo && (player == nil || v.playerErr != nil) {
-				if v.playerErr != nil {
-					ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(8).Children(func() {
-						ui.Text(c, msg.CantPlay()).FontSize(15).FontWeight(600).TextColor(white)
-						ui.Text(c, v.playerErr.Error()).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.6)).MaxWidth(420).TextAlign(ui.Center)
-						if ui.Button(c, msg.OpenWithDefaultApp()).Clicked() {
-							a.openExternal(m)
-						}
-					})
-				}
-			}
-		})
-		// Clicking a video plays and pauses it.
-		if m.Kind == KindVideo && player != nil && item.Clicked() {
-			togglePlay(player)
-			v.chromeUntil = time.Now().Add(2500 * time.Millisecond)
-		}
+		// The item, made anew for each, so that stepping slides one out and
+		// the next in.
+		rebuild(a, func() int { return v.idx }, func(int) { a.viewerItem(v) })
 
-		chrome := time.Now().Before(v.chromeUntil)
 		// The arrows by the sides.
 		if len(v.list) > 1 {
 			for _, d := range []int{-1, 1} {
-				ic := icLeft
+				ic, label, side := icLeft, msg.Previous(), s.Left(16)
 				if d > 0 {
-					ic = icRight
+					ic, label, side = icRight, msg.Next(), s.Right(16)
 				}
-				arrow := ui.ButtonBase(c.Key(fmt.Sprint("arrow", d))).Absolute().TopPercent(50).Size(44, 44).Margin(-22, 0, 0, 0).
-					Radius(22).Center().Background(ui.RGBA(255, 255, 255, 0.10)).Label(map[int]string{-1: msg.Previous(), 1: msg.Next()}[d])
-				if d < 0 {
-					arrow.Left(16)
-				} else {
-					arrow.Right(16)
-				}
-				if arrow.Hovered() {
-					arrow.Background(ui.RGBA(255, 255, 255, 0.2))
-				}
-				if !chrome {
-					arrow.Opacity(0)
-				}
-				arrow.Transition(ui.ElementTransition{Colors: true, Duration: 150 * time.Millisecond})
-				arrow.Children(func() { ui.Icon(c, ic).Size(22, 22).TextColor(white) })
-				if arrow.Clicked() {
-					v.step(d)
-				}
+				ui.ButtonBase().Label(label).Style(s.Position(s.Absolute), side, s.Top(s.Percent(50)), s.Width(44), s.Height(44),
+					s.MarginTop(-22), s.Radius(22), s.Align(s.Center), s.Justify(s.Center),
+					s.Background(s.RGBA(255, 255, 255, 0.10)), s.Hover(s.Background(s.RGBA(255, 255, 255, 0.2))),
+					ui.Animate(&ui.Transition{Opacity: true, Colors: true, Animation: ui.Animation{Duration: 150 * time.Millisecond}}),
+					a.dyn(func() s.Attr { return s.Opacity(b2f(v.chrome(), 1, 0)) })).
+					OnClick(a.do(func() { v.step(d) })).
+					Children(func() { ui.Icon(ic).Style(s.Width(22), s.Height(22), s.TextColor(white)) })
 			}
 		}
-		if m.Kind == KindVideo && player != nil && (chrome || !player.Playing()) {
-			a.videoControls(c, k, v, player)
+		rebuild(a, func() vplayer {
+			if v.cur().Kind != KindVideo || v.player == nil {
+				return nil
+			}
+			return v.player
+		}, func(p vplayer) {
+			if p != nil {
+				a.show(func() bool { return v.chrome() || !p.Playing() }, func() { a.videoControls(v, p) })
+			}
+		})
+		a.show(func() bool { return v.zoom > 1.01 }, func() {
+			ui.Text(a.str(func() string { return fmt.Sprintf("%.0f%%", v.zoom*100) })).
+				Style(s.FontSize(11), s.FontWeight(600), s.TextColor(white), s.Position(s.Absolute), s.Bottom(14), s.Left(16),
+					s.Padding(3, 8), s.Radius(99), s.Background(s.RGBA(0, 0, 0, 0.5)))
+		})
+	})
+}
+
+// viewerItem is the item shown: its picture, video or animation.
+func (a *app) viewerItem(v *viewer) {
+	m := v.cur()
+	dir := v.dir
+	// It leaves the way the next step goes, which may be back.
+	enter := s.Of(s.Enter(s.X(60*dir), s.Opacity(0)), a.dyn(func() s.Attr { return s.Exit(s.X(-60*v.dir), s.Opacity(0)) }))
+	anim := ui.Animation{Duration: 320 * time.Millisecond, Ease: ui.EaseOut}
+	if v.slideshow {
+		enter = s.Of(s.Enter(s.Opacity(0), s.Scale(1.02)), s.Exit(s.Opacity(0)))
+		anim = ui.Animation{Duration: 900 * time.Millisecond, Ease: ui.EaseInOut}
+	}
+	item := ui.Box().Style(absFill, s.Padding(56, 24, 24, 24), enter, ui.Animate(&ui.Transition{Opacity: true, Pose: true, Animation: anim}))
+	item.Children(func() {
+		switch {
+		case m.Kind == KindVideo:
+			p := v.player
+			if p == nil {
+				a.cantPlay(m, func() error { return v.playerErr })
+				return
+			}
+			ui.Image(func() ui.ImageSource {
+				a.r()
+				if p.Ready() {
+					return nil
+				}
+				if bmp := a.pics.get(m, picLarge); bmp != nil {
+					return bmp
+				}
+				return nil
+			}).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
+			switch p := p.(type) {
+			case uiPlayer:
+				ui.Video(p.VideoPlayer).Fit(ui.Contain).Style(viewerInset)
+			case *hdrPlayer:
+				ui.NativeView(p.view).PassThrough(true).Style(viewerInset).Children(pointerCover)
+			}
+			a.show(func() bool { return !p.Ready() && p.Err() == nil }, func() {
+				ui.Box().Style(absFill, s.Align(s.Center), s.Justify(s.Center)).Children(func() { ui.Spinner() })
+			})
+			a.show(func() bool { return p.Err() != nil }, func() {
+				a.cantPlay(m, p.Err)
+			})
+			// A slideshow goes on as the video ends.
+			ui.Watch(func() bool { a.r(); return p.Ended() || p.Err() != nil }, func(end, _ bool) {
+				if end && v.slideshow && a.viewer == v && v.cur() == m {
+					v.step(1)
+					a.dirty()
+				}
+			})
+		case m.Kind == KindAnimated:
+			// The pool decodes GIFs; the viewer shows its player.
+			rebuild(a, func() *ui.VideoPlayer { return a.play.get(a, m.ID, m) }, func(p *ui.VideoPlayer) {
+				if p == nil {
+					if bmp := a.pics.get(m, picLarge); bmp != nil {
+						ui.Image(bmp).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
+					}
+					return
+				}
+				ui.Video(p).Fit(ui.Contain).Style(viewerInset)
+			})
+		default:
+			// An HDR photo shows in the system's view, as bright as the
+			// screen allows, unless zoomed or pushed in by Ken Burns.
+			rebuild(a, func() bool {
+				return a.photoIsHDR(m) && v.zoom <= 1.01 && !(v.slideshow && a.set().KenBurns) && a.photoView() != nil
+			}, func(hdr bool) {
+				if hdr {
+					view := a.photoView()
+					view.Load(m.Path)
+					ui.NativeView(view).PassThrough(true).Style(viewerInset).Children(pointerCover)
+					return
+				}
+				a.viewerPicture(v, m)
+			})
 		}
-		if v.zoom > 1.01 {
-			ui.Text(c, fmt.Sprintf("%.0f%%", v.zoom*100)).FontSize(11).FontWeight(600).TextColor(white).
-				Absolute().Bottom(14).Left(16).Padding(3, 8).Radius(99).Background(ui.RGBA(0, 0, 0, 0.5))
+	})
+}
+
+// pointerCover covers a native view so that the pointer stays the
+// window's there, and goes on through it to the stage: AppKit would give
+// it to the system's view otherwise.
+func pointerCover() {
+	ui.Box().Style(absFill).OnHover(func(bool) {}).PassThrough(true)
+}
+
+// viewerPicture is a photo, zoomed and panned, or pushed in slowly in a
+// slideshow.
+func (a *app) viewerPicture(v *viewer, m *Media) {
+	rebuild(a, func() int {
+		switch {
+		case a.pics.get(m, picFull) != nil:
+			return 2
+		case a.pics.failed(m, picFull):
+			return 1
 		}
+		return 0
+	}, func(st int) {
+		switch st {
+		case 0:
+			ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() { ui.Spinner() })
+			return
+		case 1:
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
+				ui.Icon(icImage).Style(s.Width(40), s.Height(40), s.TextColor(s.RGBA(255, 255, 255, 0.4)))
+				ui.Text(msg.CantShow()).Style(s.TextColor(s.RGBA(255, 255, 255, 0.6)))
+			})
+			return
+		}
+		img := ui.Image(func() ui.ImageSource {
+			a.r()
+			if bmp := a.pics.get(m, picFull); bmp != nil {
+				return bmp
+			}
+			return nil
+		}).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill), s.Dynamic(func() s.Attr {
+			a.r()
+			z := v.zoom
+			tx, ty := v.panX, v.panY
+			if v.slideshow && a.set().KenBurns && m.Kind == KindImage {
+				// A slow push in, each picture its own way.
+				p := clamp(v.progress.Get(), 0, 1.2)
+				z *= 1 + 0.07*p
+				dir := float32(len(m.ID)%2*2 - 1)
+				tx += dir * 18 * p
+				ty += -10 * p
+			}
+			return s.Of(s.Scale(z), s.X(tx), s.Y(ty))
+		}))
+		if time.Since(v.opened) < 120*time.Millisecond {
+			img.Style(ui.Animate(&ui.Transition{Match: picMatch{m.ID}, Fly: true, Animation: ui.Snappy}))
+		}
+	})
+}
+
+// cantPlay tells that a video does not play, and why.
+func (a *app) cantPlay(m *Media, err func() error) {
+	ui.Column().Style(absFill, s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).Children(func() {
+		ui.Text(msg.CantPlay()).Style(s.FontSize(15), s.FontWeight(600), s.TextColor(white))
+		ui.Text(func() string {
+			if e := err(); e != nil {
+				return e.Error()
+			}
+			return ""
+		}).Style(s.FontSize(12), s.TextColor(s.RGBA(255, 255, 255, 0.6)), s.MaxWidth(420), s.TextAlign(s.Center))
+		ui.Button(msg.OpenWithDefaultApp()).OnClick(func() { a.openExternal(m) })
 	})
 }
 
@@ -514,144 +676,173 @@ func togglePlay(p vplayer) {
 
 // videoControls is the bar of a video: play, its time, the seek bar, the
 // sound, the speed and looping.
-func (a *app) videoControls(c *ui.Context, k colors, v *viewer, p vplayer) {
-	white := ui.RGB(255, 255, 255)
-	dim := ui.RGBA(255, 255, 255, 0.7)
-	dk := k
-	dk.muted, dk.text, dk.hover, dk.accentSoft = dim, white, ui.RGBA(255, 255, 255, 0.12), ui.RGBA(255, 255, 255, 0.16)
-	if p.Playing() {
-		c.After(250 * time.Millisecond)
-	}
-	ui.Row(c.Key("controls")).Absolute().Bottom(18).Left(0).Right(0).Justify(ui.Center).PassThrough().Children(func() {
-		ui.Row(c).Width(640).MaxWidthPercent(92).Padding(6, 10).Gap(8).Radius(14).AlignItems(ui.Center).
-			Background(ui.RGBA(20, 20, 24, 0.78)).Border(1, ui.RGBA(255, 255, 255, 0.08)).
-			Shadow(0, 10, 30, 0, ui.RGBA(0, 0, 0, 0.4)).
-			Transition(ui.ElementTransition{Enter: &ui.Motion{Opacity: 0, Y: 10}, Exit: &ui.Motion{Opacity: 0, Y: 10}, Duration: 180 * time.Millisecond}).
-			Children(func() {
-				ic := icPlay
-				if p.Playing() {
-					ic = icPause
-				}
-				if a.iconButton(c, "play", ic, tip(msg.PlayPause(), "Space"), false, dk).Clicked() {
-					togglePlay(p)
-				}
-				dur := p.Duration()
-				pos := p.Position()
-				ui.Text(c, clock(pos)).FontSize(11).TextColor(dim).FontFeatures("tnum").Width(40).TextAlign(ui.End)
-				// The seek bar: press or drag anywhere along it.
-				track := ui.Box(c.Key("seek")).Grow(1).Height(22).Cursor(ui.CursorPointer).Center()
-				hover := track.Hovered() || track.Pressed()
-				if x, _, _ := track.PointerPosition(); track.Pressed() && dur > 0 {
-					w := track.Bounds().W
-					if w > 0 {
-						f := clamp(x/w, 0, 1)
-						p.Seek(time.Duration(float64(f) * float64(dur)))
-					}
-				}
-				track.Children(func() {
-					f := float32(0)
-					if dur > 0 {
-						f = float32(pos.Seconds() / dur.Seconds())
-					}
-					h := b2f(hover, 6, 4)
-					ui.Box(c).FillWidth().Height(h).Radius(3).Background(ui.RGBA(255, 255, 255, 0.18)).Children(func() {
-						ui.Box(c).Height(h).WidthPercent(clamp(f, 0, 1) * 100).Radius(3).Background(k.accent)
-					})
-				})
-				ui.Text(c, clock(dur)).FontSize(11).TextColor(dim).FontFeatures("tnum").Width(40)
-				vic := icVolume
-				if v.muted || v.volume == 0 {
-					vic = icMuted
-				}
-				if a.iconButton(c, "mute", vic, tip(msg.Mute(), "M"), false, dk).Clicked() {
-					v.muted = !v.muted
-					p.setMuted(v.muted)
-				}
-				vol := v.volume
-				if ui.Slider(c.Key("vol"), &vol, 0, 1).Width(70).Label(msg.Volume()).Changed() {
-					v.volume, v.muted = vol, false
-					p.setVolume(vol)
-					p.setMuted(false)
-				}
-				rate := ui.ButtonBase(c.Key("rate")).Padding(4, 6).Radius(6).Label(msg.Speed()).Tooltip(msg.Speed())
-				if rate.Hovered() {
-					rate.Background(dk.hover)
-				}
-				rate.Children(func() {
-					ui.Text(c, fmt.Sprintf("%gx", p.Rate())).FontSize(11).FontWeight(650).TextColor(dim).FontFeatures("tnum")
-				})
-				rate.Menu(func(mn *ui.Menu) {
-					for _, r := range []float64{0.25, 0.5, 1, 1.25, 1.5, 2} {
-						if mn.Item(fmt.Sprintf("%gx", r)).Checked(p.Rate() == r).Chosen() {
-							p.setRate(r)
+func (a *app) videoControls(v *viewer, p vplayer) {
+	pos := func() time.Duration { a.r(); v.clock.Get(); return p.Position() }
+	dur := func() time.Duration { a.r(); v.clock.Get(); return p.Duration() }
+	ui.Row().PassThrough(true).Style(s.Position(s.Absolute), s.Bottom(18), s.Left(0), s.Right(0), s.Justify(s.Center),
+		s.Enter(s.Opacity(0), s.Y(10)), s.Exit(s.Opacity(0), s.Y(10)),
+		ui.Animate(&ui.Transition{Opacity: true, Pose: true, Animation: ui.Animation{Duration: 180 * time.Millisecond}})).
+		Children(func() {
+			ui.Row().Style(s.Width(640), s.MaxWidth(s.Percent(92)), s.Padding(6, 10), s.Gap(8), s.Radius(14), s.Align(s.Center),
+				s.Background(s.RGBA(20, 20, 24, 0.78)), s.BorderWidth(1), s.BorderColor(s.RGBA(255, 255, 255, 0.08)),
+				s.Shadow(s.BoxShadow{Y: 10, Blur: 30, Color: s.RGBA(0, 0, 0, 0.4)})).
+				Children(func() {
+					a.viewerButton(func() *ui.SVG {
+						a.r()
+						v.clock.Get()
+						if p.Playing() {
+							return icPause
+						}
+						return icPlay
+					}, tip(msg.PlayPause(), "Space"), nil).OnClick(a.do(func() { togglePlay(p) }))
+					ui.Text(func() string { return clock(pos()) }).
+						Style(s.FontSize(11), s.TextColor(dimWhite), s.FontFeatures("tnum"), s.Width(40), s.TextAlign(s.End))
+					// The seek bar: press or drag anywhere along it.
+					var track ui.Element
+					seek := func(x float32) {
+						d := p.Duration()
+						if w := track.Bounds().W; w > 0 && d > 0 {
+							p.Seek(time.Duration(float64(clamp(x/w, 0, 1)) * float64(d)))
+							v.clock.Set(v.clock.Peek() + 1)
 						}
 					}
+					track = ui.Box().Ref(&track).Group().Style(s.Grow(1), s.Height(22), s.Cursor(s.CursorPointer), s.Align(s.Center), s.Justify(s.Center))
+					held := false
+					track.OnPointer(func(ev ui.PointerEvent) {
+						switch ev.Kind {
+						case ui.PointerPress:
+							held = ev.Button == 0
+							if held {
+								seek(ev.X)
+							}
+						case ui.PointerMove:
+							if held {
+								seek(ev.X)
+							}
+						case ui.PointerRelease, ui.PointerCancel:
+							held = false
+						}
+					})
+					track.Children(func() {
+						ui.Box().Style(s.Width(s.Fill), s.Height(4), s.Radius(3), s.Background(s.RGBA(255, 255, 255, 0.18)),
+							s.GroupHover(s.Height(6)), s.GroupPressed(s.Height(6))).Children(func() {
+							ui.Box().Style(s.Height(s.Fill), s.Radius(3), s.Background(pal.accent), s.Width(func() s.Length {
+								f := float32(0)
+								if d := dur(); d > 0 {
+									f = float32(pos().Seconds() / d.Seconds())
+								}
+								return s.Percent(clamp(f, 0, 1) * 100)
+							}))
+						})
+					})
+					ui.Text(func() string { return clock(dur()) }).
+						Style(s.FontSize(11), s.TextColor(dimWhite), s.FontFeatures("tnum"), s.Width(40))
+					a.viewerButton(func() *ui.SVG {
+						a.r()
+						if v.muted || v.volume.Get() == 0 {
+							return icMuted
+						}
+						return icVolume
+					}, tip(msg.Mute(), "M"), nil).OnClick(a.do(func() {
+						v.muted = !v.muted
+						p.setMuted(v.muted)
+					}))
+					ui.Slider(v.volume, 0, 1).Label(msg.Volume()).Style(s.Width(70)).OnChange(a.do(func() {
+						v.muted = false
+						p.setVolume(v.volume.Peek())
+						p.setMuted(false)
+					}))
+					rate := func() string { a.r(); v.clock.Get(); return fmt.Sprintf("%gx", p.Rate()) }
+					ui.ButtonBase().Label(msg.Speed()).Tooltip(msg.Speed()).
+						Style(s.Padding(4, 6), s.Radius(6), s.Hover(s.Background(s.RGBA(255, 255, 255, 0.12)))).
+						Menu(func(mn *ui.Menu) {
+							for _, r := range []float64{0.25, 0.5, 1, 1.25, 1.5, 2} {
+								mn.Item(fmt.Sprintf("%gx", r)).Checked(p.Rate() == r).OnClick(a.do(func() { p.setRate(r) }))
+							}
+						}).
+						Children(func() {
+							ui.Text(rate).Style(s.FontSize(11), s.FontWeight(650), s.TextColor(dimWhite), s.FontFeatures("tnum"))
+						})
+					a.viewerButton(icRepeat, tip(msg.Loop(), "L"), func() bool { return v.loop }).OnClick(a.do(func() {
+						v.loop = !v.loop
+						p.setLoop(v.loop)
+					}))
 				})
-				if a.iconButton(c, "loop", icRepeat, tip(msg.Loop(), "L"), v.loop, dk).Clicked() {
-					v.loop = !v.loop
-					p.setLoop(v.loop)
-				}
-			})
-	})
+		})
 }
 
 // filmstrip is a strip of the items around the current one, to jump to.
-func (a *app) filmstrip(c *ui.Context, k colors, v *viewer) {
-	if len(v.list) < 2 {
-		return
-	}
+func (a *app) filmstrip(v *viewer) {
 	const h = 54
-	from := max(0, v.idx-40)
-	to := min(len(v.list), v.idx+41)
-	strip := ui.ScrollHorizontal(c.Key("film")).TrackScroll(&v.film).Height(h+20).Shrink(0).Padding(6, 16, 14, 16).Gap(4).Scrollbars(false)
-	strip.Children(func() {
-		ui.Row(c).Gap(4).AlignItems(ui.Center).Margin(0, ui.Auto).Children(func() {
-			for i := from; i < to; i++ {
-				m := v.list[i]
-				on := i == v.idx
-				w := clamp(h*m.Aspect(), h*0.6, h*1.8)
-				t := ui.ButtonBase(c.Key(m.ID)).Size(w, h).Radius(5).Clip().Background(placeholderColor(m.ID, true)).Label(m.Name)
-				if on {
-					t.Border(2, ui.RGB(255, 255, 255))
-				} else {
-					t.Opacity(b2f(t.Hovered(), 0.95, 0.5))
-				}
-				t.Transition(ui.ElementTransition{Colors: true, Duration: 120 * time.Millisecond})
-				t.Children(func() {
-					if bmp := a.pics.get(m, picSmall); bmp != nil {
-						ui.Image(c, bmp).Fill().Fit(ui.Cover)
+	ui.ScrollView().TrackScroll(v.film).Scrollbars(false).
+		Style(s.Overflow(s.ScrollX), s.Height(h+20), s.NoShrink(true), s.Padding(6, 16, 14, 16)).
+		Children(func() {
+			ui.Row().Style(s.Gap(4), s.Align(s.Center), s.MarginX(s.AutoMargin)).Children(func() {
+				list(a, func() []int {
+					from := max(0, v.idx-40)
+					to := min(len(v.list), v.idx+41)
+					ids := make([]int, 0, to-from)
+					for i := from; i < to; i++ {
+						ids = append(ids, i)
 					}
-					if m.Kind == KindVideo {
-						ui.Icon(c, icPlay).Size(10, 10).TextColor(ui.RGB(255, 255, 255)).Absolute().Bottom(4).Left(4)
-					}
-				})
-				if on && v.moved {
-					t.ScrollIntoView(ui.ScrollIntoViewOptions{Inline: ui.ScrollCenter, Animation: &ui.Smooth})
-				}
-				if t.Clicked() {
-					v.go_(i)
-				}
-			}
+					return ids
+				}, func(i int) { a.filmTile(v, i) })
+			})
 		})
+}
+
+// filmTile is an item of the strip.
+func (a *app) filmTile(v *viewer, i int) {
+	const h = 54
+	m := v.list[i]
+	w := clamp(h*m.Aspect(), h*0.6, h*1.8)
+	on := a.is(func() bool { return v.idx == i })
+	var t ui.Element
+	t = ui.ButtonBase().Ref(&t).Label(m.Name).Style(s.Width(w), s.Height(h), s.Radius(5), s.Overflow(s.Clip),
+		s.Background(placeholderColor(m.ID)), s.Opacity(0.5), s.Hover(s.Opacity(0.95)),
+		s.When(on, s.BorderWidth(2), s.BorderColor(white), s.Opacity(1), s.Hover(s.Opacity(1))),
+		ui.Animate(&ui.Transition{Opacity: true, Colors: true, Animation: ui.Animation{Duration: 120 * time.Millisecond}})).
+		OnClick(a.do(func() { v.go_(i) }))
+	t.Children(func() {
+		ui.Image(func() ui.ImageSource {
+			a.r()
+			if bmp := a.pics.get(m, picSmall); bmp != nil {
+				return bmp
+			}
+			return nil
+		}).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill))
+		if m.Kind == KindVideo {
+			ui.Icon(icPlay).Style(s.Width(10), s.Height(10), s.TextColor(white), s.Position(s.Absolute), s.Bottom(4), s.Left(4))
+		}
+	})
+	// The strip follows the item shown.
+	ui.Watch(on, func(now, _ bool) {
+		if now {
+			a.c.Post(func() {
+				if t.Valid() {
+					t.ScrollIntoView(ui.ScrollIntoViewOptions{Align: s.Center, Animation: &ui.Smooth})
+				}
+			})
+		}
 	})
 }
 
 // infoPanel tells about the item.
-func (a *app) infoPanel(c *ui.Context, k colors, m *Media) {
-	white := ui.RGB(255, 255, 255)
-	dim := ui.RGBA(255, 255, 255, 0.5)
-	ui.Scroll(c.Key("info")).Width(300).Shrink(0).Background(ui.RGBA(255, 255, 255, 0.04)).
-		BorderWidth(0, 0, 0, 1).BorderColor(ui.RGBA(255, 255, 255, 0.07)).Padding(64, 20, 20, 20).Gap(16).
-		Transition(ui.ElementTransition{Enter: &ui.Motion{X: 40, Opacity: 0}, Exit: &ui.Motion{X: 40, Opacity: 0}, Duration: 200 * time.Millisecond}).
+func (a *app) infoPanel(m *Media) {
+	dim := s.RGBA(255, 255, 255, 0.5)
+	ui.ScrollView().Style(s.Width(300), s.NoShrink(true), s.Background(s.RGBA(255, 255, 255, 0.04)),
+		s.BorderWidth(0, 0, 0, 1), s.BorderColor(s.RGBA(255, 255, 255, 0.07)), s.Padding(64, 20, 20, 20), s.Gap(16),
+		s.Enter(s.X(40), s.Opacity(0)), s.Exit(s.X(40), s.Opacity(0)),
+		ui.Animate(&ui.Transition{Opacity: true, Pose: true, Animation: ui.Animation{Duration: 200 * time.Millisecond}})).
 		Children(func() {
-			ui.Text(c, m.Name).FontSize(16).FontWeight(650).TextColor(white).Wrap()
+			ui.Text(m.Name).Style(s.FontSize(16), s.FontWeight(650), s.TextColor(white), s.Wrap(true))
 			row := func(label, value string) {
 				if value == "" {
 					return
 				}
-				ui.Column(c).Gap(3).Children(func() {
-					ui.Text(c, strings.ToUpper(label)).FontSize(10.5).FontWeight(600).TextColor(dim).LetterSpacing(0.4)
-					ui.Text(c, value).FontSize(13).TextColor(white).Selectable()
+				ui.Column().Style(s.Gap(3)).Children(func() {
+					ui.Text(strings.ToUpper(label)).Style(s.FontSize(10.5), s.FontWeight(600), s.TextColor(dim), s.LetterSpacing(0.4))
+					ui.Text(value).Selectable().Style(s.FontSize(13), s.TextColor(white))
 				})
 			}
 			kind := map[Kind]string{KindImage: msg.KindPhoto(), KindVideo: msg.KindVideo(), KindAnimated: msg.KindGIF()}[m.Kind]
@@ -676,36 +867,32 @@ func (a *app) infoPanel(c *ui.Context, k colors, m *Media) {
 				}
 			}
 			if len(walls) > 0 {
-				s := walls[0]
-				for _, w := range walls[1:] {
-					s += ", " + w
-				}
-				row(msg.InfoOnWalls(), s)
+				row(msg.InfoOnWalls(), strings.Join(walls, ", "))
 			}
-			ui.Row(c).Gap(8).MarginTop(6).Children(func() {
-				if ui.Button(c, msg.Reveal()).Clicked() {
-					a.reveal(m)
-				}
-				if ui.Button(c, msg.OpenWith()).Clicked() {
-					a.openExternal(m)
-				}
-				if ui.Button(c, msg.CopyPath()).Clicked() {
+			ui.Row().Style(s.Gap(8), s.Wrap(true), s.MarginTop(6)).Children(func() {
+				ui.Button(msg.Reveal()).OnClick(func() { a.reveal(m) })
+				ui.Button(msg.OpenWith()).OnClick(func() { a.openExternal(m) })
+				ui.Button(msg.CopyPath()).OnClick(func() {
 					mygo.Clipboard.WriteText(m.Path)
 					a.toast(msg.CopiedPath())
-				}
+				})
 			})
 		})
 }
 
-// keys of the viewer.
-func (v *viewer) keys(c *ui.Context, a *app) {
-	if a.palette.Open {
-		return
+// keys of the viewer, while it shows.
+func (v *viewer) keys() {
+	a := v.a
+	key := func(mods ui.Modifiers, k ui.Key, fn func()) {
+		ui.Shortcut(mods, k, func() {
+			if a.viewer != v {
+				return
+			}
+			fn()
+			a.dirty()
+		})
 	}
-	m := v.cur()
-	wake := func() { v.chromeUntil = time.Now().Add(2500 * time.Millisecond) }
-	switch {
-	case c.Shortcut(0, ui.KeyEscape):
+	key(0, ui.KeyEscape, func() {
 		if v.zoom > 1 {
 			v.setZoom(1)
 		} else if a.fullScreen() && v.slideshow {
@@ -714,65 +901,75 @@ func (v *viewer) keys(c *ui.Context, a *app) {
 		} else {
 			a.closeViewer()
 		}
-	case c.Shortcut(0, ui.KeyRight), c.Shortcut(0, ui.KeyPageDown):
-		v.step(1)
-	case c.Shortcut(0, ui.KeyLeft), c.Shortcut(0, ui.KeyPageUp):
-		v.step(-1)
-	case c.Shortcut(0, ui.KeyHome):
-		v.go_(0)
-	case c.Shortcut(0, ui.KeyEnd):
-		v.go_(len(v.list) - 1)
-	case c.Shortcut(0, ui.KeySpace):
-		if m.Kind == KindVideo && v.player != nil {
+	})
+	for _, k := range []ui.Key{ui.KeyRight, ui.KeyPageDown} {
+		key(0, k, func() { v.step(1) })
+	}
+	for _, k := range []ui.Key{ui.KeyLeft, ui.KeyPageUp} {
+		key(0, k, func() { v.step(-1) })
+	}
+	key(0, ui.KeyHome, func() { v.go_(0) })
+	key(0, ui.KeyEnd, func() { v.go_(len(v.list) - 1) })
+	key(0, ui.KeySpace, func() {
+		if v.cur().Kind == KindVideo && v.player != nil {
 			togglePlay(v.player)
-			wake()
+			v.wake()
 		} else {
 			v.toggleSlideshow()
 		}
-	case c.Shortcut(0, ui.KeyS):
-		v.toggleSlideshow()
-	case c.Shortcut(0, ui.KeyI):
-		v.info = !v.info
-	case c.Shortcut(0, ui.KeyF):
-		a.toggleFavorite(m.ID)
-	case c.Shortcut(0, ui.KeyM):
+	})
+	key(0, ui.KeyS, v.toggleSlideshow)
+	key(0, ui.KeyI, func() { v.info = !v.info })
+	key(0, ui.KeyF, func() { a.toggleFavorite(v.cur().ID) })
+	key(0, ui.KeyM, func() {
 		v.muted = !v.muted
 		if v.player != nil {
 			v.player.setMuted(v.muted)
 		}
-		wake()
-	case c.Shortcut(0, ui.KeyL):
+		v.wake()
+	})
+	key(0, ui.KeyL, func() {
 		v.loop = !v.loop
 		if v.player != nil {
 			v.player.setLoop(v.loop)
 		}
-	case c.Shortcut(0, ui.KeyEqual), c.Shortcut(ui.Cmd, ui.KeyEqual):
-		v.setZoom(v.zoom * 1.4)
-	case c.Shortcut(0, ui.KeyMinus), c.Shortcut(ui.Cmd, ui.KeyMinus):
-		v.setZoom(v.zoom / 1.4)
-	case c.Shortcut(0, ui.Key0), c.Shortcut(ui.Cmd, ui.Key0):
-		v.setZoom(1)
-	case c.Shortcut(ui.Shift, ui.KeyRight) && v.player != nil:
-		v.player.Seek(v.player.Position() + 5*time.Second)
-		wake()
-	case c.Shortcut(ui.Shift, ui.KeyLeft) && v.player != nil:
-		v.player.Seek(max(0, v.player.Position()-5*time.Second))
-		wake()
-	case c.Shortcut(0, ui.KeyUp):
+	})
+	for _, mods := range []ui.Modifiers{0, ui.Cmd} {
+		key(mods, ui.KeyEqual, func() { v.setZoom(v.zoom * 1.4) })
+		key(mods, ui.KeyMinus, func() { v.setZoom(v.zoom / 1.4) })
+		key(mods, ui.Key0, func() { v.setZoom(1) })
+	}
+	key(ui.Shift, ui.KeyRight, func() {
 		if v.player != nil {
-			v.volume = min(1, v.volume+0.1)
-			v.player.setVolume(v.volume)
-			wake()
+			v.player.Seek(v.player.Position() + 5*time.Second)
+			v.clock.Set(v.clock.Peek() + 1)
+			v.wake()
+		}
+	})
+	key(ui.Shift, ui.KeyLeft, func() {
+		if v.player != nil {
+			v.player.Seek(max(0, v.player.Position()-5*time.Second))
+			v.clock.Set(v.clock.Peek() + 1)
+			v.wake()
+		}
+	})
+	volume := func(d float64) {
+		v.volume.Set(clamp(v.volume.Peek()+d, 0, 1))
+		v.player.setVolume(v.volume.Peek())
+		v.wake()
+	}
+	key(0, ui.KeyUp, func() {
+		if v.player != nil {
+			volume(0.1)
 		} else {
 			v.step(-1)
 		}
-	case c.Shortcut(0, ui.KeyDown):
+	})
+	key(0, ui.KeyDown, func() {
 		if v.player != nil {
-			v.volume = max(0, v.volume-0.1)
-			v.player.setVolume(v.volume)
-			wake()
+			volume(-0.1)
 		} else {
 			v.step(1)
 		}
-	}
+	})
 }

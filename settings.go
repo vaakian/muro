@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/i18n"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	msg "github.com/vaakian/muro/locales"
 )
@@ -18,125 +19,120 @@ import (
 
 // sideRail is the sidebar folded: the walls as covers, the library as
 // icons, and Settings at the foot.
-func (a *app) sideRail(c *ui.Context, k colors) {
-	bar := c.TitleBar()
+func (a *app) sideRail() {
+	bar := a.c.TitleBar()
 	// The title bar's room stays the window's color, so that the traffic
 	// lights, which reach past the rail, sit on one surface.
-	ui.Row(c).Height(max(bar.Bottom+10, 44)).Shrink(0).DragWindow()
-	ui.Column(c.Key("side-rail")).Width(railW).Grow(1).Background(k.side).BorderWidth(1, 1, 0, 0).BorderColor(k.line).
-		Radius(0, 12, 0, 0).Children(func() {
-		ui.Scroll(c.Key("rail")).Grow(1).Padding(10, 0, 12, 0).Gap(6).AlignItems(ui.Center).DragWindow().Children(func() {
-			for _, b := range a.store.Boards {
-				a.railBoard(c, k, b)
-			}
-			if a.railButton(c, k, "rail-new", icPlus, tip(msg.NewWall(), "⌘N"), false).Clicked() {
-				a.run("new-wall")
-			}
-			ui.Box(c).Width(24).Height(1).Background(k.line).Margin(6, 0).Shrink(0)
-			for _, s := range []struct {
-				src   source
-				ic    *ui.SVG
-				label string
-			}{
-				{source{srcAll, ""}, icAll, msg.SourceAll()},
-				{source{srcPhotos, ""}, icImage, msg.SourcePhotos()},
-				{source{srcVideos, ""}, icFilm, msg.SourceVideos()},
-				{source{srcFavorites, ""}, icHeart, msg.SourceFavorites()},
-			} {
-				on := a.set().Drawer && a.src == s.src
-				if a.railButton(c, k, "rail-"+s.src.id(), s.ic, s.label, on).Clicked() {
-					if on {
+	ui.Row().DragWindow().Style(s.NoShrink(true), s.Height(func() float32 { return max(bar.Get().Bottom+10, 44) }))
+	ui.Column().Style(s.Width(railW), s.Grow(1), s.Background(pal.side), s.BorderWidth(1, 1, 0, 0), s.BorderColor(pal.line),
+		s.Radius(0, 12, 0, 0)).Children(func() {
+		ui.ScrollView().DragWindow().Style(s.Grow(1), s.Padding(10, 0, 12, 0), s.Gap(6), s.Align(s.Center)).Children(func() {
+			list(a, a.boardIDs, a.railBoard)
+			a.railButton(icPlus, tip(msg.NewWall(), "⌘N"), nil).OnClick(func() { a.run("new-wall") })
+			ui.Box().Style(s.Width(24), s.Height(1), s.Background(pal.line), s.Margin(6, 0), s.NoShrink(true))
+			for _, it := range librarySources() {
+				on := func() bool { return a.set().Drawer && a.src == it.src }
+				a.railButton(it.ic, it.label, on).OnClick(a.do(func() {
+					if on() {
 						a.store.Settings.Drawer = false
 					} else {
-						a.goTo(s.src)
+						a.goTo(it.src)
 					}
 					a.store.save()
-				}
+				}))
 			}
 		})
-		ui.Column(c).Padding(8, 0, 12, 0).Gap(6).AlignItems(ui.Center).BorderWidth(1, 0, 0, 0).BorderColor(k.line).Children(func() {
-			if a.lib.scanning > 0 {
-				ui.Spinner(c).Size(12, 12).Margin(4).Tooltip(msg.Scanning(a.lib.scanned))
-			}
-			if a.railButton(c, k, "rail-prefs", icGear, tip(msg.SettingsTitle(), "⌘,"), a.prefs).Clicked() {
-				a.prefs = true
-			}
+		ui.Column().Style(s.Padding(8, 0, 12, 0), s.Gap(6), s.Align(s.Center), s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.line)).Children(func() {
+			a.show(func() bool { return a.lib.scanning > 0 }, func() {
+				ui.Spinner().Tooltip(a.str(func() string { return msg.Scanning(a.lib.scanned) })).Style(s.Width(12), s.Height(12), s.Margin(4))
+			})
+			a.railButton(icGear, tip(msg.SettingsTitle(), "⌘,"), a.prefs.Get).OnClick(func() { a.prefs.Set(true) })
 		})
 	})
 }
 
-// railButton is an icon button of the rail.
-func (a *app) railButton(c *ui.Context, k colors, key string, ic *ui.SVG, label string, on bool) ui.Element {
-	b := ui.ButtonBase(c.Key(key)).Width(38).Height(38).Radius(10).Shrink(0).Label(label).Tooltip(label).
-		AlignItems(ui.Center).Justify(ui.Center)
-	switch {
-	case on:
-		b.Background(k.accentSoft)
-	case b.Hovered():
-		b.Background(k.hover)
+// railButton is an icon button of the rail, chosen while on says so (nil:
+// never).
+func (a *app) railButton(ic *ui.SVG, label string, on func() bool) ui.Element {
+	b := ui.ButtonBase().Label(label).Tooltip(label).Group().
+		Style(s.Width(38), s.Height(38), s.Radius(10), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
+			s.Hover(s.Background(pal.hover)),
+			ui.Animate(&ui.Transition{Colors: true, Animation: ui.Animation{Duration: 120 * time.Millisecond}}))
+	if on != nil {
+		on = a.is(on)
+		b.Style(s.When(on, s.Background(pal.accentSoft), s.Hover(s.Background(pal.accentSoft))))
 	}
-	b.Transition(ui.ElementTransition{Colors: true, Duration: 120 * time.Millisecond})
-	b.Children(func() {
-		col := k.muted
-		if on {
-			col = k.accent
-		} else if b.Hovered() {
-			col = k.text
+	return b.Children(func() {
+		i := ui.Icon(ic).Style(s.Width(18), s.Height(18), s.TextColor(pal.muted), s.GroupHover(s.TextColor(pal.text)))
+		if on != nil {
+			i.Style(s.When(on, s.TextColor(pal.accent), s.GroupHover(s.TextColor(pal.accent))))
 		}
-		ui.Icon(c, ic).Size(18, 18).TextColor(col)
 	})
-	return b
 }
+
+// railHover is the color of a wall on the rail under the pointer.
+var railHover = s.LightDark(lightColors.line.Mix(lightColors.text, 0.15), darkColors.line.Mix(darkColors.text, 0.15))
 
 // railBoard is a wall on the rail: the cover of its top item, else its
 // initial.
-func (a *app) railBoard(c *ui.Context, k colors, b *Board) {
-	on := a.set().LastBoard == b.ID
-	label := b.Name + " · " + msg.WallItems(len(b.Items))
-	row := ui.ButtonBase(c.Key("rail-board-" + b.ID)).Width(40).Height(40).Radius(11).Shrink(0).Padding(3).Label(label).Tooltip(label)
-	if on {
-		row.Background(k.accent)
-	} else if row.Hovered() {
-		row.Background(k.line.Mix(k.text, 0.15))
-	}
-	row.Transition(ui.ElementTransition{Colors: true, Duration: 120 * time.Millisecond})
-	var cover *Media
-	top := -1 << 31
-	for i := range b.Items {
-		if p := &b.Items[i]; p.Z > top {
-			if m := a.itemMedia(p); m != nil {
-				cover, top = m, p.Z
-			}
-		}
-	}
-	row.Children(func() {
-		tile := ui.Box(c).Fill().Radius(8).Background(k.raised).AlignItems(ui.Center).Justify(ui.Center).Clip()
-		tile.Children(func() {
-			if cover != nil {
-				if bmp := a.pics.get(cover, picSmall); bmp != nil {
-					ui.Image(c.Key("cover"), bmp).Fill().Fit(ui.Cover).Transition(ui.ElementTransition{Colors: true})
-					return
+func (a *app) railBoard(id string) {
+	key := "rail-" + id
+	label := a.str(func() string {
+		b := a.boardOf(id)
+		return b.Name + " · " + msg.WallItems(len(b.Items))
+	})
+	on := a.is(func() bool { return a.set().LastBoard == id || a.dropOn == key })
+	cover := func() *Media {
+		b := a.boardOf(id)
+		var cover *Media
+		top := -1 << 31
+		for i := range b.Items {
+			if p := &b.Items[i]; p.Z > top {
+				if m := a.itemMedia(p); m != nil {
+					cover, top = m, p.Z
 				}
 			}
-			ui.Text(c, initial(b.Name)).FontSize(15).FontWeight(650).TextColor(k.muted)
+		}
+		return cover
+	}
+	row := ui.ButtonBase().Label(label).Tooltip(label).
+		Style(s.Width(40), s.Height(40), s.Radius(11), s.NoShrink(true), s.Padding(3),
+			s.Hover(s.Background(railHover)), s.When(on, s.Background(pal.accent), s.Hover(s.Background(pal.accent))),
+			ui.Animate(&ui.Transition{Colors: true, Animation: ui.Animation{Duration: 120 * time.Millisecond}}))
+	row.OnClick(a.do(func() { a.openBoard(id) }))
+	row.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks == 2 {
+			if b := a.store.board(id); b != nil {
+				a.startRename(b)
+				a.store.save()
+				a.dirty()
+			}
+		}
+	})
+	row.OnDrop(act2(a, func(d *dragMedia, _ ui.Point) {
+		a.dropOn = ""
+		if b := a.store.board(id); b != nil {
+			a.place(b, d.ids, a.emptySpot(b))
+			a.toast(msg.AddedToWall(len(d.ids), b.Name))
+		}
+	}))
+	row.OnDragOver(act2(a, func(_ *dragMedia, over bool) { a.dropOver(key, over) }))
+	row.ContextMenu(func(m *ui.Menu) { a.boardMenu(m, id) })
+	row.Children(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(8), s.Background(pal.raised), s.Align(s.Center), s.Justify(s.Center), s.Overflow(s.Clip)).Children(func() {
+			ui.Text(a.str(func() string { return initial(a.boardOf(id).Name) })).
+				Style(s.FontSize(15), s.FontWeight(650), s.TextColor(pal.muted))
+			ui.Image(func() ui.ImageSource {
+				a.r()
+				if m := cover(); m != nil {
+					if bmp := a.pics.get(m, picSmall); bmp != nil {
+						return bmp
+					}
+				}
+				return nil
+			}).Fit(ui.Cover).Style(absFill, ui.Animate(&ui.Transition{Colors: true}))
 		})
 	})
-	if row.Clicked() {
-		a.openBoard(b.ID)
-	}
-	if row.DoubleClicked() {
-		a.store.Settings.Sidebar = true
-		a.renaming, a.draftName = b.ID, b.Name
-		a.store.save()
-	}
-	if d, ok := ui.Drop[*dragMedia](row); ok {
-		a.place(b, d.ids, a.emptySpot(b))
-		a.toast(msg.AddedToWall(len(d.ids), b.Name))
-	}
-	if _, ok := ui.DragOver[*dragMedia](row); ok {
-		row.Background(k.accent)
-	}
-	row.ContextMenu(func(m *ui.Menu) { a.boardMenu(m, b) })
 }
 
 // initial is the first letter of a name, as a capital.
@@ -152,36 +148,42 @@ func initial(name string) string {
 // ---- Settings ----
 
 // prefsSheet is the Settings sheet: General, Walls, Library and About.
-func (a *app) prefsSheet(c *ui.Context, k colors) {
-	if !a.prefs && a.cacheSize >= 0 {
-		a.cacheSize = -1 // measured again on the next opening
-	}
-	ui.DialogBase(c, &a.prefs, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.4))
-		w, h := c.Size()
-		panel.Width(min(720, w-48)).Height(min(540, h-48)).Radius(14).
-			Background(k.panel).Border(1, k.line).Shadow(0, 24, 64, 0, ui.RGBA(0, 0, 0, 0.35)).Clip().
-			Transition(ui.ElementTransition{Enter: &ui.Motion{Opacity: 0, Scale: 0.96}, Exit: &ui.Motion{Opacity: 0, Scale: 0.96}, Duration: 160 * time.Millisecond}).
-			Label(msg.SettingsTitle())
-		ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-			a.prefsNav(c, k)
-			ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-				ui.Scroll(c.Key("prefs-page")).Grow(1).Padding(26, 28, 24, 28).Gap(22).Children(func() {
-					switch a.prefsTab {
-					case 1:
-						a.prefsWalls(c, k)
-					case 2:
-						a.prefsLibrary(c, k)
-					case 3:
-						a.prefsAbout(c, k)
-					default:
-						a.prefsGeneral(c, k)
-					}
+func (a *app) prefsSheet() {
+	size := a.c.Size()
+	ui.Watch(a.prefs.Get, func(open, _ bool) {
+		if !open {
+			a.cacheSize = -1 // measured again on the next opening
+		}
+	})
+	ui.DialogBase(a.prefs, func(backdrop, panel ui.Element) {
+		backdrop.Style(s.Background(s.RGBA(0, 0, 0, 0.4)))
+		panel.Label(msg.SettingsTitle()).Style(s.Radius(14), s.Background(pal.panel), s.BorderWidth(1), s.BorderColor(pal.line),
+			s.Shadow(s.BoxShadow{Y: 24, Blur: 64, Color: s.RGBA(0, 0, 0, 0.35)}), s.Overflow(s.Clip),
+			s.Enter(s.Opacity(0), s.Scale(0.96)), s.Exit(s.Opacity(0), s.Scale(0.96)),
+			ui.Animate(&ui.Transition{Opacity: true, Pose: true, Animation: ui.Animation{Duration: 160 * time.Millisecond}}),
+			s.Dynamic(func() s.Attr {
+				sz := size.Get()
+				return s.Of(s.Width(min(720, sz.Width-48)), s.Height(min(540, sz.Height-48)))
+			}))
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+			a.prefsNav()
+			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+				ui.ScrollView().Style(s.Grow(1), s.Padding(26, 28, 24, 28), s.Gap(22)).Children(func() {
+					rebuild(a, func() int { return a.prefsTab }, func(tab int) {
+						switch tab {
+						case 1:
+							a.prefsWalls()
+						case 2:
+							a.prefsLibrary()
+						case 3:
+							a.prefsAbout()
+						default:
+							a.prefsGeneral()
+						}
+					})
 				})
-				ui.Row(c).Padding(12, 16).Justify(ui.End).BorderWidth(1, 0, 0, 0).BorderColor(k.line).Children(func() {
-					if ui.PrimaryButton(c, msg.Done()).Clicked() {
-						a.prefs = false
-					}
+				ui.Row().Style(s.Padding(12, 16), s.Justify(s.End), s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.line)).Children(func() {
+					ui.PrimaryButton(msg.Done()).OnClick(func() { a.prefs.Set(false) })
 				})
 			})
 		})
@@ -189,9 +191,9 @@ func (a *app) prefsSheet(c *ui.Context, k colors) {
 }
 
 // prefsNav is the list of the pages of Settings.
-func (a *app) prefsNav(c *ui.Context, k colors) {
-	ui.Column(c).Width(184).Shrink(0).Padding(18, 10).Gap(2).Background(k.side).BorderWidth(0, 1, 0, 0).BorderColor(k.line).Children(func() {
-		ui.Text(c, msg.SettingsTitle()).FontSize(18).FontWeight(700).Padding(2, 10, 14, 10)
+func (a *app) prefsNav() {
+	ui.Column().Style(s.Width(184), s.NoShrink(true), s.Padding(18, 10), s.Gap(2), s.Background(pal.side), s.BorderWidth(0, 1, 0, 0), s.BorderColor(pal.line)).Children(func() {
+		ui.Text(msg.SettingsTitle()).Style(s.FontSize(18), s.FontWeight(700), s.Padding(2, 10, 14, 10))
 		for i, p := range []struct {
 			ic    *ui.SVG
 			label string
@@ -201,20 +203,19 @@ func (a *app) prefsNav(c *ui.Context, k colors) {
 			{icFolder, msg.SettingsLibrary()},
 			{icInfo, msg.SettingsAbout()},
 		} {
-			if a.sideRow(c, k, "prefs-tab-"+p.label, p.ic, p.label, 0, a.prefsTab == i).Clicked() {
-				a.prefsTab = i
-			}
+			a.sideRow(p.ic, func() string { return p.label }, func() int { return 0 }, func() bool { return a.prefsTab == i }).
+				OnClick(a.do(func() { a.prefsTab = i }))
 		}
 	})
 }
 
 // prefSection is a titled group of settings.
-func prefSection(c *ui.Context, k colors, title, hint string, body func()) {
-	ui.Column(c).Gap(10).Children(func() {
-		ui.Column(c).Gap(3).Children(func() {
-			ui.Text(c, title).FontSize(13).FontWeight(650)
+func prefSection(title, hint string, body func()) {
+	ui.Column().Style(s.Gap(10)).Children(func() {
+		ui.Column().Style(s.Gap(3)).Children(func() {
+			ui.Text(title).Style(s.FontSize(13), s.FontWeight(650))
 			if hint != "" {
-				ui.Text(c, hint).FontSize(12).TextColor(k.muted).Wrap()
+				ui.Text(hint).Style(s.FontSize(12), s.TextColor(pal.muted))
 			}
 		})
 		body()
@@ -222,185 +223,157 @@ func prefSection(c *ui.Context, k colors, title, hint string, body func()) {
 }
 
 // prefRow is a setting: a label with its control at the right.
-func prefRow(c *ui.Context, k colors, label string, control func()) {
-	ui.Row(c).Gap(12).AlignItems(ui.Center).MinHeight(30).Children(func() {
-		ui.Text(c, label).FontSize(13).Grow(1).Shrink(1)
+func prefRow(label string, control func()) {
+	ui.Row().Style(s.Gap(12), s.Align(s.Center), s.MinHeight(30)).Children(func() {
+		ui.Text(label).Style(s.FontSize(13), s.Grow(1), s.Shrink(1))
 		control()
 	})
 }
 
-// segments is a segmented control of choices, which says whether one was
-// chosen.
-func segments(c *ui.Context, key, label string, at *int, names []string) bool {
-	return ui.Segmented(c.Key(key), at, names...).Label(label).FillEqually().Changed()
+// segments is a segmented control of choices: get says which is chosen,
+// and set is told of the one the user chooses.
+func (a *app) segments(label string, names []string, get func() int, set func(int)) {
+	at := ui.NewSignal(get())
+	ui.Watch(func() int { a.r(); return get() }, func(v, _ int) { at.Set(v) })
+	ui.Segmented(at, names...).FillEqually().Label(label).OnChange(a.do(func() { set(at.Peek()) }))
 }
 
-func (a *app) prefsGeneral(c *ui.Context, k colors) {
-	s := &a.store.Settings
-	prefSection(c, k, msg.Language(), msg.LanguageHint(), func() {
+func (a *app) prefsGeneral() {
+	st := &a.store.Settings
+	prefSection(msg.Language(), msg.LanguageHint(), func() {
 		tags := append([]string{""}, msg.Catalog.Languages()...)
 		names := make([]string, len(tags))
-		at := 0
 		for i, t := range tags {
 			if t == "" {
 				names[i] = msg.LanguageSystem()
 			} else {
 				names[i] = i18n.Autonym(t)
 			}
-			if t == a.lang {
-				at = i
+		}
+		a.segments(msg.Language(), names, func() int {
+			for i, t := range tags {
+				if t == a.lang {
+					return i
+				}
 			}
-		}
-		if segments(c, "prefs-lang", msg.Language(), &at, names) {
-			a.chooseLocale(tags[at])
-		}
+			return 0
+		}, func(i int) { a.chooseLocale(tags[i]) })
 	})
-	prefSection(c, k, msg.Appearance(), "", func() {
-		at := int(s.Appearance)
+	prefSection(msg.Appearance(), "", func() {
 		names := make([]string, len(appearances))
 		for i, ap := range appearances {
 			names[i] = ap.name()
 		}
-		if segments(c, "prefs-appearance", msg.Appearance(), &at, names) {
-			s.Appearance = Appearance(at)
+		a.segments(msg.Appearance(), names, func() int { return int(st.Appearance) }, func(i int) {
+			st.Appearance = Appearance(i)
 			a.store.save()
-		}
+		})
 	})
 }
 
-func (a *app) prefsWalls(c *ui.Context, k colors) {
-	s := &a.store.Settings
-	changed := false
-	prefSection(c, k, msg.Names(), msg.NamesHint(), func() {
-		at := int(s.Names)
+func (a *app) prefsWalls() {
+	st := &a.store.Settings
+	prefSection(msg.Names(), msg.NamesHint(), func() {
 		names := make([]string, len(nameModes))
 		for i, n := range nameModes {
 			names[i] = n.name()
 		}
-		if segments(c, "prefs-names", msg.Names(), &at, names) {
-			s.Names = NameMode(at)
-			changed = true
-		}
+		a.segments(msg.Names(), names, func() int { return int(st.Names) }, func(i int) {
+			st.Names = NameMode(i)
+			a.store.save()
+		})
 	})
-	prefSection(c, k, msg.DefaultFrame(), "", func() {
-		at := int(s.Frame)
+	prefSection(msg.DefaultFrame(), "", func() {
 		names := make([]string, len(frames))
 		for i, f := range frames {
 			names[i] = f.name()
 		}
-		if segments(c, "prefs-frame", msg.DefaultFrame(), &at, names) {
-			s.Frame = Frame(at)
-			changed = true
-		}
+		a.segments(msg.DefaultFrame(), names, func() int { return int(st.Frame) }, func(i int) {
+			st.Frame = Frame(i)
+			a.store.save()
+		})
 	})
-	prefSection(c, k, msg.SettingsWalls(), "", func() {
+	prefSection(msg.SettingsWalls(), "", func() {
 		for _, t := range []struct {
 			label string
 			v     *bool
+			after func()
 		}{
-			{msg.OptionSnap(), &s.Snap},
-			{msg.OptionGrid(), &s.Grid},
-			{msg.OptionPlayWall(), &s.WallVideos},
+			{msg.OptionSnap(), &st.Snap, nil},
+			{msg.OptionGrid(), &st.Grid, nil},
+			{msg.OptionPlayWall(), &st.WallVideos, a.wallVideosChanged},
 		} {
-			prefRow(c, k, t.label, func() {
-				if ui.Switch(c.Key("prefs-"+t.label), t.v).Label(t.label).Changed() {
-					if t.v == &s.WallVideos {
-						a.wallVideosChanged()
-					}
-					changed = true
-				}
-			})
+			prefRow(t.label, func() { a.settingSwitch(t.label, t.v, t.after) })
 		}
 	})
-	prefSection(c, k, msg.Viewing(), "", func() {
-		prefRow(c, k, msg.OptionKenBurns(), func() {
-			if ui.Switch(c.Key("prefs-kenburns"), &s.KenBurns).Label(msg.OptionKenBurns()).Changed() {
-				changed = true
-			}
-		})
-		prefRow(c, k, msg.SecondsPerSlide(), func() {
-			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-				if ui.Slider(c.Key("prefs-interval"), &s.Interval, 2, 15).Step(1).Width(180).Label(msg.SecondsPerSlide()).Changed() {
-					changed = true
-				}
-				ui.Text(c, msg.Seconds(int(s.Interval+0.5))).FontSize(12).TextColor(k.muted).FontFeatures("tnum").Width(40)
+	prefSection(msg.Viewing(), "", func() {
+		prefRow(msg.OptionKenBurns(), func() { a.settingSwitch(msg.OptionKenBurns(), &st.KenBurns, nil) })
+		prefRow(msg.SecondsPerSlide(), func() {
+			ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+				a.settingSlider(msg.SecondsPerSlide(), &st.Interval, 2, 15, 1).Style(s.Width(180))
+				ui.Text(a.str(func() string { return msg.Seconds(int(st.Interval + 0.5)) })).
+					Style(s.FontSize(12), s.TextColor(pal.muted), s.FontFeatures("tnum"), s.Width(40))
 			})
 		})
 	})
-	if changed {
-		a.store.save()
-	}
 }
 
-func (a *app) prefsLibrary(c *ui.Context, k colors) {
-	_, _, _, _, roots := a.counts()
-	prefSection(c, k, msg.SideFolders(), "", func() {
-		ui.Column(c).Radius(10).Border(1, k.line).Clip().Children(func() {
-			if len(a.store.Roots) == 0 {
-				ui.Text(c, msg.NoFolders()).FontSize(12).TextColor(k.muted).Padding(14)
-			}
-			for i, r := range a.store.Roots {
-				row := ui.Row(c.Key("prefs-root-"+r)).Padding(10, 12).Gap(10).AlignItems(ui.Center)
-				if i > 0 {
-					row.BorderWidth(1, 0, 0, 0).BorderColor(k.line)
-				}
-				row.Children(func() {
-					ui.Icon(c, icFolder).Size(16, 16).TextColor(k.muted)
-					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-						ui.Text(c, filepath.Base(r)).FontSize(13).FontWeight(550).SingleLine()
-						ui.Text(c, shortPath(r)+" · "+msg.WallItems(roots[r])).FontSize(11).TextColor(k.faint).SingleLine()
+func (a *app) prefsLibrary() {
+	prefSection(msg.SideFolders(), "", func() {
+		ui.Column().Style(s.Radius(10), s.BorderWidth(1), s.BorderColor(pal.line), s.Overflow(s.Clip)).Children(func() {
+			a.show(func() bool { return len(a.store.Roots) == 0 }, func() {
+				ui.Text(msg.NoFolders()).Style(s.FontSize(12), s.TextColor(pal.muted), s.Padding(14))
+			})
+			list(a, func() []string { return a.store.Roots }, func(r string) {
+				first := a.is(func() bool { return len(a.store.Roots) > 0 && a.store.Roots[0] == r })
+				ui.Row().Style(s.Padding(10, 12), s.Gap(10), s.Align(s.Center), s.BorderWidth(1, 0, 0, 0), s.BorderColor(pal.line),
+					s.When(first, s.BorderWidth(0))).Children(func() {
+					ui.Icon(icFolder).Style(s.Width(16), s.Height(16), s.TextColor(pal.muted), s.NoShrink(true))
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+						ui.Text(filepath.Base(r)).Style(s.FontSize(13), s.FontWeight(550), s.SingleLine(true))
+						ui.Text(a.str(func() string { return shortPath(r) + " · " + msg.WallItems(a.counts().roots[r]) })).
+							Style(s.FontSize(11), s.TextColor(pal.faint), s.SingleLine(true))
 					})
-					if a.iconButton(c, "prefs-reveal-"+r, icReveal, msg.RevealInFinder(), false, k).Clicked() {
-						go openInFinder(r)
-					}
-					if a.iconButton(c, "prefs-rescan-"+r, icRefresh, msg.Rescan(), false, k).Clicked() {
-						a.scanRoot(r, nil)
-					}
-					if a.iconButton(c, "prefs-remove-"+r, icTrash, msg.RemoveFromLibrary(), false, k).Clicked() {
-						a.removeRoot(r)
-					}
+					a.iconButton(icReveal, msg.RevealInFinder(), nil).OnClick(func() { go openInFinder(r) })
+					a.iconButton(icRefresh, msg.Rescan(), nil).OnClick(a.do(func() { a.scanRoot(r, nil) }))
+					a.iconButton(icTrash, msg.RemoveFromLibrary(), nil).OnClick(a.do(func() { a.removeRoot(r) }))
 				})
-			}
+			})
 		})
-		ui.Row(c).Gap(8).Children(func() {
-			if ui.Button(c, msg.AddFolder()).Clicked() {
-				a.chooseFolders()
-			}
-			if ui.Button(c, msg.RescanLibrary()).Disabled(a.lib.scanning > 0).Clicked() {
-				a.rescan()
-			}
-			if a.lib.scanning > 0 {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Spinner(c).Size(12, 12)
-					ui.Text(c, msg.Scanning(a.lib.scanned)).FontSize(12).TextColor(k.muted)
+		ui.Row().Style(s.Gap(8)).Children(func() {
+			ui.Button(msg.AddFolder()).OnClick(a.chooseFolders)
+			ui.Button(msg.RescanLibrary()).Disabled(a.is(func() bool { return a.lib.scanning > 0 })).OnClick(a.do(a.rescan))
+			a.show(func() bool { return a.lib.scanning > 0 }, func() {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					ui.Spinner().Style(s.Width(12), s.Height(12))
+					ui.Text(a.str(func() string { return msg.Scanning(a.lib.scanned) })).Style(s.FontSize(12), s.TextColor(pal.muted))
 				})
-			}
+			})
 		})
 	})
-	prefSection(c, k, msg.ThumbCache(), msg.ThumbCacheHint(), func() {
+	prefSection(msg.ThumbCache(), msg.ThumbCacheHint(), func() {
 		a.measureCache()
-		prefRow(c, k, a.cacheLabel(), func() {
-			if ui.Button(c, msg.ClearCache()).Disabled(a.cacheSize <= 0).Clicked() {
-				a.clearCache()
-			}
+		ui.Row().Style(s.Gap(12), s.Align(s.Center), s.MinHeight(30)).Children(func() {
+			ui.Text(a.str(a.cacheLabel)).Style(s.FontSize(13), s.Grow(1), s.Shrink(1))
+			ui.Button(msg.ClearCache()).Disabled(a.is(func() bool { return a.cacheSize <= 0 })).OnClick(a.do(a.clearCache))
 		})
 	})
-	prefSection(c, k, msg.HdrTitle(), "", func() {
+	prefSection(msg.HdrTitle(), "", func() {
 		text := msg.HdrOn()
 		if avTools == nil {
 			text = msg.HdrOff()
 		}
-		ui.Text(c, text).FontSize(12).TextColor(k.muted).Wrap()
+		ui.Text(text).Style(s.FontSize(12), s.TextColor(pal.muted))
 	})
-	prefSection(c, k, msg.VideoTools(), "", func() {
+	prefSection(msg.VideoTools(), "", func() {
 		on := findTool("ffmpeg") != ""
-		ui.Row(c).Gap(8).AlignItems(ui.Start).Children(func() {
-			ic, col, text := icCheck, ui.Hex("#3fb950"), msg.FfmpegOn()
+		ui.Row().Style(s.Gap(8), s.Align(s.Start)).Children(func() {
+			ic, col, text := icCheck, s.Hex("#3fb950"), msg.FfmpegOn()
 			if !on {
-				ic, col, text = icInfo, k.muted, msg.FfmpegOff()
+				ic, col, text = icInfo, pal.muted, msg.FfmpegOff()
 			}
-			ui.Icon(c, ic).Size(15, 15).TextColor(col).MarginTop(1)
-			ui.Text(c, text).FontSize(12).TextColor(k.muted).Wrap().Grow(1).Selectable()
+			ui.Icon(ic).Style(s.Width(15), s.Height(15), s.TextColor(col), s.MarginTop(1), s.NoShrink(true))
+			ui.Text(text).Selectable().Style(s.FontSize(12), s.TextColor(pal.muted), s.Grow(1), s.Shrink(1))
 		})
 	})
 }
@@ -424,14 +397,14 @@ func (a *app) cacheLabel() string {
 // measureCache finds the size of the thumbnail cache off the main thread,
 // once per opening of Settings.
 func (a *app) measureCache() {
-	if a.cacheSize != -1 || a.win == nil {
+	if a.cacheSize != -1 || (a.win == nil && a.c == nil) {
 		return
 	}
 	a.cacheSize = -2 // measuring
 	dir := a.pics.dir
 	go func() {
 		n := dirSize(dir)
-		a.win.Update(func() { a.cacheSize = n })
+		a.post(func() { a.cacheSize = n })
 	}()
 }
 
@@ -448,12 +421,10 @@ func (a *app) clearCache() {
 			}
 		}
 		n := dirSize(dir)
-		if a.win != nil {
-			a.win.Update(func() {
-				a.cacheSize = n
-				a.toast(msg.CacheCleared())
-			})
-		}
+		a.post(func() {
+			a.cacheSize = n
+			a.toast(msg.CacheCleared())
+		})
 	}()
 }
 
@@ -471,20 +442,20 @@ func dirSize(dir string) int64 {
 	return n
 }
 
-func (a *app) prefsAbout(c *ui.Context, k colors) {
-	ui.Column(c).Gap(14).AlignItems(ui.Center).PaddingTop(28).Children(func() {
-		ui.Box(c).Width(72).Height(72).Radius(18).Background(k.accentSoft).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-			ui.Icon(c, icLogo).Size(40, 40).TextColor(k.accent)
+func (a *app) prefsAbout() {
+	ui.Column().Style(s.Gap(14), s.Align(s.Center), s.PaddingTop(28)).Children(func() {
+		ui.Box().Style(s.Width(72), s.Height(72), s.Radius(18), s.Background(pal.accentSoft), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+			ui.Icon(icLogo).Style(s.Width(40), s.Height(40), s.TextColor(pal.accent))
 		})
-		ui.Column(c).Gap(4).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "Muro").FontSize(24).FontWeight(700).LetterSpacing(-0.4)
-			ui.Text(c, msg.AboutVersion(a.version)).FontSize(12).TextColor(k.muted).FontFeatures("tnum").Selectable()
+		ui.Column().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+			ui.Text("Muro").Style(s.FontSize(24), s.FontWeight(700), s.LetterSpacing(-0.4))
+			ui.Text(msg.AboutVersion(a.version)).Selectable().Style(s.FontSize(12), s.TextColor(pal.muted), s.FontFeatures("tnum"))
 		})
-		ui.Text(c, msg.AboutTagline()).FontSize(14).TextAlign(ui.Center)
-		ui.Text(c, msg.AboutBuiltWith()).FontSize(12).TextColor(k.muted).TextAlign(ui.Center)
-		ui.Row(c).Gap(18).MarginTop(6).Children(func() {
-			ui.Link(c, msg.SourceCode(), "https://github.com/vaakian/muro").FontSize(13)
-			ui.Link(c, msg.ReleaseNotes(), "https://github.com/vaakian/muro/releases").FontSize(13)
+		ui.Text(msg.AboutTagline()).Style(s.FontSize(14), s.TextAlign(s.Center))
+		ui.Text(msg.AboutBuiltWith()).Style(s.FontSize(12), s.TextColor(pal.muted), s.TextAlign(s.Center))
+		ui.Row().Style(s.Gap(18), s.MarginTop(6)).Children(func() {
+			ui.Link(msg.SourceCode(), "https://github.com/vaakian/muro").Style(s.FontSize(13))
+			ui.Link(msg.ReleaseNotes(), "https://github.com/vaakian/muro/releases").Style(s.FontSize(13))
 		})
 	})
 }

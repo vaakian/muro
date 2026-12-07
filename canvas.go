@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	msg "github.com/vaakian/muro/locales"
 	"math"
 	"math/rand/v2"
@@ -9,6 +8,7 @@ import (
 	"sort"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -39,6 +39,14 @@ func (cm *camera) glide() bool {
 	return true
 }
 
+// at is where the camera is.
+func (cm *camera) at() [3]float32 { return [3]float32{cm.tx, cm.ty, cm.zoom} }
+
+// toScreen is where a point of the canvas shows, in the stage.
+func (cm *camera) toScreen(x, y float32) (float32, float32) {
+	return x*cm.zoom + cm.tx, y*cm.zoom + cm.ty
+}
+
 func (cm *camera) toWorld(x, y float32) ui.Point {
 	return ui.Point{X: (x - cm.tx) / cm.zoom, Y: (y - cm.ty) / cm.zoom}
 }
@@ -65,14 +73,19 @@ type canvas struct {
 	resize  *resizeOp
 	rotate  *rotateOp
 	marquee *marqueeOp
-	pan     *ui.Point // where a pan by the pointer last was
+	pan     *ui.Point // where a pan by the pointer last was, on the stage
 	guides  []guide
-	ptr     ui.Point // the pointer on the canvas, in screen DIPs
-	ptrIn   bool
-	pressed bool // an item or a handle is pressed this frame
-	// lastPress is the item a press began on, for Clicked to tell a click
-	// whose press no frame saw.
-	lastPress string
+	// hover is the item under the pointer, and dragOver whether media are
+	// dragged over the wall; fileAt is where files dragged from Finder
+	// are, in the window.
+	hover    string
+	dragOver bool
+	fileAt   ui.Point
+	// stage is the wall's element, and glider the loop gliding its camera.
+	stage  ui.Element
+	glider *ui.FrameLoop
+	// index finds an item of a board by its UID (placement).
+	index map[string]int
 
 	hist map[string]*history
 	clip []Placement
@@ -80,8 +93,11 @@ type canvas struct {
 	// animUntil is when the items stop gliding to the places an edit gave
 	// them; edits by the pointer never glide.
 	animUntil time.Time
+	// animCam is the camera as the edit began: the items glide only while
+	// it stays, and follow it exactly as it moves.
+	animCam [3]float32
 
-	arrangeOpen bool
+	arrangeOpen *ui.Signal[bool]
 	seed        uint64
 	stageBounds ui.Rect
 }
@@ -110,8 +126,8 @@ type rotateOp struct {
 }
 
 type marqueeOp struct {
-	from ui.Point // in canvas units
-	base map[string]bool
+	from, to ui.Point // in canvas units
+	base     map[string]bool
 }
 
 // guide is a line the dragged items snapped to, in canvas units.
@@ -127,12 +143,21 @@ type history struct {
 
 // animate lets the items glide to where the edit about to happen puts
 // them.
-func (a *app) animate() { a.cv.animUntil = time.Now().Add(700 * time.Millisecond) }
+func (a *app) animate() {
+	a.cv.animUntil = time.Now().Add(700 * time.Millisecond)
+	if cm := a.cams[a.board().ID]; cm != nil {
+		a.cv.animCam = cm.at()
+	}
+	if a.c != nil {
+		// The items stop gliding as it ends, and follow the pointer again.
+		a.c.After(720*time.Millisecond, a.dirty)
+	}
+}
 
 func (cv *canvas) animating() bool { return time.Now().Before(cv.animUntil) }
 
 func newCanvas() *canvas {
-	return &canvas{sel: map[string]bool{}, hist: map[string]*history{}, seed: rand.Uint64()}
+	return &canvas{sel: map[string]bool{}, hist: map[string]*history{}, seed: rand.Uint64(), arrangeOpen: ui.NewSignal(false)}
 }
 
 // ---- History ----
@@ -251,6 +276,24 @@ func trimExt(name string) string {
 
 func (a *app) itemMedia(p *Placement) *Media { return a.lib.get(p.MediaID) }
 
+// placement returns the item of b with uid, or nil.
+func (a *app) placement(b *Board, uid string) *Placement {
+	if i, ok := a.cv.index[uid]; ok && i < len(b.Items) && b.Items[i].UID == uid {
+		return &b.Items[i]
+	}
+	if a.cv.index == nil {
+		a.cv.index = map[string]int{}
+	}
+	clear(a.cv.index)
+	for i := range b.Items {
+		a.cv.index[b.Items[i].UID] = i
+	}
+	if i, ok := a.cv.index[uid]; ok {
+		return &b.Items[i]
+	}
+	return nil
+}
+
 // fitCanvas shows every item of b (or those of only) in a view of w×h.
 func (a *app) fitCanvas(b *Board, cm *camera, w, h float32, only map[string]bool) {
 	minX, minY := float32(math.MaxFloat32), float32(math.MaxFloat32)
@@ -282,6 +325,9 @@ func (a *app) flyFit(b *Board, cm *camera, only map[string]bool) {
 	a.fitCanvas(b, cm, sb.W, sb.H, only)
 	cm.goal = &[3]float32{cm.tx, cm.ty, cm.zoom}
 	cm.tx, cm.ty, cm.zoom = tx, ty, z
+	if g := a.cv.glider; g != nil {
+		g.Start()
+	}
 }
 
 // place puts media on a board about a point of its canvas, as a masonry
@@ -291,6 +337,7 @@ func (a *app) place(b *Board, ids []string, at ui.Point) {
 		return
 	}
 	a.checkpoint(b)
+	a.animate()
 	z := b.maxZ()
 	var bs []box
 	var ps []Placement
@@ -374,6 +421,7 @@ func (a *app) deleteSelected(b *Board) {
 		return
 	}
 	a.checkpoint(b)
+	a.animate()
 	b.Items = slices.DeleteFunc(b.Items, func(p Placement) bool { return a.cv.sel[p.UID] && !p.Locked })
 	a.pruneSel(b)
 	a.store.save()
@@ -604,37 +652,74 @@ func (a *app) boardMedia(b *Board) []*Media {
 
 // ---- The view ----
 
-// canvasView is a board as a free canvas: items anywhere, at any size and
-// turn, in layers, moved, resized and turned with the pointer, the canvas
-// panned and zoomed as a whiteboard.
-func (a *app) canvasView(c *ui.Context, k colors, b *Board) {
+// Looks of the wall.
+var (
+	absFill    = s.Of(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
+	guideColor = s.Hex("#ff5d8f")
+	// An item glides to where an edit put it, and comes and goes with a
+	// fade, but follows the pointer exactly: naming Colors alone keeps its
+	// place, size and turn unanimated.
+	itemGlide = ui.Animate(&ui.Transition{Position: true, Size: true, Pose: true, Opacity: true, Colors: true})
+	itemStill = ui.Animate(&ui.Transition{Colors: true})
+	itemEnter = s.Of(s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)))
+	fadeInOut = s.Of(s.Enter(s.Opacity(0)), s.Exit(s.Opacity(0)), ui.Animate(&ui.Transition{Opacity: true, Colors: true}))
+)
+
+// canvasView is the wall shown, as a free canvas: items anywhere, at any
+// size and turn, in layers, moved, resized and turned with the pointer,
+// the canvas panned and zoomed as a whiteboard.
+func (a *app) canvasView() {
+	a.canvasKeys()
+	rebuild(a, func() string { return a.board().ID }, a.wallView)
+}
+
+// wallView is the canvas of the wall id.
+func (a *app) wallView(id string) {
 	cv := a.cv
-	cm := a.cams[b.ID]
+	b := func() *Board { return a.boardOf(id) }
+	cm := a.cams[id]
 	if cm == nil {
 		cm = &camera{zoom: 1}
-		a.cams[b.ID] = cm
+		a.cams[id] = cm
 	}
-	stage := ui.Box(c.Key("canvas-" + b.ID)).Grow(1).MinHeight(0).MinWidth(0).Clip().Focusable().FocusRing(false)
-	sb := stage.Bounds()
-	if sb.W > 0 {
-		cv.stageBounds = sb
-	}
-	if !cm.fitted && sb.W > 0 {
-		a.fitCanvas(b, cm, sb.W, sb.H, nil)
-		cm.fitted = true
-	}
-	if cm.glide() {
-		c.AnimationFrame()
-	}
-	x, y, in := stage.PointerPosition()
-	cv.ptr, cv.ptrIn = ui.Point{X: x, Y: y}, in
-	world := cm.toWorld(x, y)
+	// The camera glides to a goal frame by frame.
+	cv.glider = ui.OnFrame(func(ui.Frame) bool {
+		going := cm.glide()
+		a.dirty()
+		return going
+	})
+	ui.OnCleanup(func() { cv.glider = nil })
 
-	dot, grid := k.text.Alpha(0.085), a.set().Grid
-	stage.Draw(func(p *ui.Painter, r ui.Rect) {
-		if !grid {
+	stage := ui.Box().Focusable().FocusRing(false).Ref(&cv.stage).
+		Style(s.Grow(1), s.MinHeight(0), s.MinWidth(0), s.Overflow(s.Clip),
+			s.Cursor(func() s.CursorShape {
+				a.r()
+				switch {
+				case cv.pan != nil:
+					return s.CursorGrabbing
+				case a.spaceHeld():
+					return s.CursorGrab
+				}
+				return s.CursorDefault
+			}))
+	size := stage.Size()
+	ui.Watch(size.Get, func(sz, _ ui.Size) {
+		if sz.Width <= 0 {
 			return
 		}
+		cv.stageBounds = stage.Bounds()
+		if !cm.fitted {
+			a.fitCanvas(b(), cm, sz.Width, sz.Height, nil)
+			cm.fitted = true
+		}
+		a.dirty()
+	})
+	// The grid of dots, drawn again as the camera moves.
+	stage.Draw(func(p *ui.Painter, r ui.Rect) {
+		if !a.set().Grid {
+			return
+		}
+		dot := pal.text.Alpha(0.085)
 		step := 40 * cm.zoom
 		for step < 16 {
 			step *= 2
@@ -654,194 +739,240 @@ func (a *app) canvasView(c *ui.Context, k colors, b *Board) {
 			}
 		}
 	})
-	stage.HandleInput(func(ev ui.InputEvent) bool {
-		switch ev.Kind {
-		case ui.InputZoom:
-			cm.zoomAt(ev.Scale, ev.X, ev.Y)
-			return true
-		case ui.InputScroll:
-			if ev.Mods&(ui.Cmd|ui.Ctrl) != 0 || !ev.Precise {
-				f := float32(math.Pow(1.006, float64(-ev.DY)))
-				if !ev.Precise {
-					f = b2f(ev.DY < 0, 1.15, 1/1.15)
-				}
-				cm.zoomAt(f, ev.X, ev.Y)
-				return true
+	ui.Effect(func() {
+		a.r()
+		stage.Repaint()
+	})
+	stage.OnScroll(actOK(a, func(ev ui.ScrollEvent) bool {
+		if ev.Mods&(ui.Cmd|ui.Ctrl) != 0 || !ev.Precise {
+			f := float32(math.Pow(1.006, float64(-ev.DY)))
+			if !ev.Precise {
+				f = b2f(ev.DY < 0, 1.15, 1/1.15)
 			}
-			cm.goal = nil
-			cm.tx -= ev.DX
-			cm.ty -= ev.DY
+			cm.zoomAt(f, ev.X, ev.Y)
 			return true
 		}
-		return false
-	})
-
+		cm.goal = nil
+		cm.tx -= ev.DX
+		cm.ty -= ev.DY
+		return true
+	}))
+	stage.OnPinch(act(a, func(p ui.Pinch) { cm.zoomAt(p.Scale, p.X, p.Y) }))
 	// The empty canvas: a drag chooses with a marquee, or pans with Space
 	// or the middle button held.
-	spaceHeld := c.KeyDown(ui.KeySpace) && !c.FocusTakesText()
-	if btn, ok := stage.PressedButton(); ok && (btn == 2 || (btn == 0 && spaceHeld)) {
-		cm.goal = nil
+	stage.OnPointer(act(a, func(ev ui.PointerEvent) { a.stagePointer(b(), cm, ev) }))
+
+	// Files from Finder, and media from the drawer, land where they drop.
+	stage.OnFileDragMove(func(at ui.Point) { cv.fileAt = at })
+	stage.OnFileDrop(act(a, func(files []string) { a.dropOnCanvas(b(), files, a.worldAt(cm, cv.fileAt)) }))
+	stage.OnDrop(act2(a, func(d *dragMedia, at ui.Point) {
+		cv.dragOver = false
+		a.place(b(), d.ids, a.worldAt(cm, at))
+	}))
+	stage.OnDragOver(act2(a, func(_ *dragMedia, over bool) { cv.dragOver = over }))
+
+	stage.Children(func() {
+		// The items, each placed and scaled by the camera on its own: a
+		// point p of the canvas shows at p*zoom + t.
+		ui.Box().PassThrough(true).Style(absFill).Children(func() {
+			list(a, func() []string { return a.wallShown(b(), cm) }, func(uid string) { a.canvasItem(id, uid, cm) })
+		})
+		// The canvas, scaled and moved by the camera.
+		ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(1), s.Height(1), s.Origin(0, 0),
+			a.dyn(func() s.Attr { return s.Of(s.Scale(cm.zoom), s.X(cm.tx), s.Y(cm.ty)) })).
+			Children(func() {
+				// The outlines of what is chosen, and the handles of one,
+				// over every item.
+				list(a, func() []string { return a.chosenItems(b()) }, func(uid string) { a.selectionOverlay(id, uid, cm) })
+			})
+		// Snap guides, the box around a selection of several, the marquee
+		// and the drop target, over the canvas.
+		over := ui.Box().PassThrough(true).Style(absFill)
+		over.Draw(func(p *ui.Painter, r ui.Rect) { a.drawOverlay(p, r, b(), cm) })
+		ui.Effect(func() {
+			a.r()
+			over.Repaint()
+		})
+		a.show(func() bool { return len(b().Items) == 0 }, func() {
+			ui.Column().PassThrough(true).Style(absFill, s.Align(s.Center), s.Justify(s.Center), s.Gap(10)).Children(func() {
+				ui.Box().Style(s.Width(76), s.Height(76), s.Radius(22), s.Align(s.Center), s.Justify(s.Center), s.Background(pal.accentSoft)).Children(func() {
+					ui.Icon(icCanvas).Style(s.Width(36), s.Height(36), s.TextColor(pal.accent))
+				})
+				ui.Text(msg.WallEmptyTitle()).Style(s.FontSize(21), s.FontWeight(650), s.MarginTop(4))
+				ui.Text(msg.WallEmptyHint()).Style(s.TextColor(pal.muted), s.TextAlign(s.Center), s.LineHeight(1.55))
+			})
+		})
+		a.selectionToolbar(id)
+		a.canvasToolbar(id, cm)
+	})
+}
+
+// worldAt is the point of the canvas under a point of the window.
+func (a *app) worldAt(cm *camera, win ui.Point) ui.Point {
+	if a.cv.stage.Valid() {
+		a.cv.stageBounds = a.cv.stage.Bounds()
+	}
+	sb := a.cv.stageBounds
+	return cm.toWorld(win.X-sb.X, win.Y-sb.Y)
+}
+
+// spaceHeld reports whether Space is held to pan the wall.
+func (a *app) spaceHeld() bool {
+	return a.c != nil && a.c.KeyDown(ui.KeySpace) && !a.c.FocusTakesText()
+}
+
+// wallShown are the UIDs of b's items in view, or held, in the order of
+// their layers.
+func (a *app) wallShown(b *Board, cm *camera) []string {
+	sb := a.cv.stageBounds
+	order := make([]*Placement, 0, len(b.Items))
+	for i := range b.Items {
+		p := &b.Items[i]
+		m := a.itemMedia(p)
+		if m == nil {
+			continue
+		}
+		if sb.W > 0 && !a.held(p.UID) {
+			// Off screen: not made, but while the pointer holds it.
+			ax0, ay0, ax1, ay1 := aabb(p.box(m))
+			sx0, sy0 := ax0*cm.zoom+cm.tx, ay0*cm.zoom+cm.ty
+			sx1, sy1 := ax1*cm.zoom+cm.tx, ay1*cm.zoom+cm.ty
+			if sx0 > sb.W+100 || sy0 > sb.H+100 || sx1 < -100 || sy1 < -100 {
+				continue
+			}
+		}
+		order = append(order, p)
+	}
+	sort.SliceStable(order, func(i, j int) bool { return order[i].Z < order[j].Z })
+	out := make([]string, len(order))
+	for i, p := range order {
+		out[i] = p.UID
+	}
+	return out
+}
+
+// chosenItems are the UIDs of b's items chosen, in the order of their
+// layers.
+func (a *app) chosenItems(b *Board) []string {
+	var order []*Placement
+	for i := range b.Items {
+		if p := &b.Items[i]; a.cv.sel[p.UID] && a.itemMedia(p) != nil {
+			order = append(order, p)
+		}
+	}
+	sort.SliceStable(order, func(i, j int) bool { return order[i].Z < order[j].Z })
+	out := make([]string, len(order))
+	for i, p := range order {
+		out[i] = p.UID
+	}
+	return out
+}
+
+// stagePointer is the pointer on the empty canvas: a drag chooses with a
+// marquee, or pans with Space or the middle button held; a click lets go
+// of what is chosen.
+func (a *app) stagePointer(b *Board, cm *camera, ev ui.PointerEvent) {
+	cv := a.cv
+	if cv.stage.Valid() {
+		cv.stageBounds = cv.stage.Bounds()
+	}
+	sb := cv.stageBounds
+	x, y := ev.Window.X-sb.X, ev.Window.Y-sb.Y
+	switch ev.Kind {
+	case ui.PointerPress:
+		if ev.Button == 2 || (ev.Button == 0 && a.spaceHeld()) {
+			cm.goal = nil
+			cv.pan = &ui.Point{X: x, Y: y}
+			return
+		}
+		if ev.Button != 0 {
+			return
+		}
+		base := map[string]bool{}
+		if ev.Mods&(ui.Shift|ui.Cmd) != 0 {
+			for k := range cv.sel {
+				base[k] = true
+			}
+		}
+		w := cm.toWorld(x, y)
+		cv.marquee = &marqueeOp{from: w, to: w, base: base}
+	case ui.PointerMove:
 		if cv.pan != nil {
 			cm.tx += x - cv.pan.X
 			cm.ty += y - cv.pan.Y
+			cv.pan = &ui.Point{X: x, Y: y}
+			cv.spacePanned = true
+			return
 		}
-		cv.pan = &ui.Point{X: x, Y: y}
-		stage.Cursor(ui.CursorGrabbing)
-	} else {
+		if mq := cv.marquee; mq != nil {
+			mq.to = cm.toWorld(x, y)
+			a.marqueeSelect(b, mq)
+		}
+	case ui.PointerRelease, ui.PointerCancel:
 		cv.pan = nil
-		if spaceHeld {
-			stage.Cursor(ui.CursorGrab)
-		}
-	}
-	if holding(stage) && cv.pan == nil && !spaceHeld {
-		if cv.marquee == nil {
-			base := map[string]bool{}
-			if c.Modifiers()&(ui.Shift|ui.Cmd) != 0 {
-				for k := range cv.sel {
-					base[k] = true
-				}
+		if mq := cv.marquee; mq != nil {
+			if abs(mq.from.X-mq.to.X)*cm.zoom < 3 && abs(mq.from.Y-mq.to.Y)*cm.zoom < 3 {
+				cv.sel = mq.base // a click on the canvas
 			}
-			cv.marquee = &marqueeOp{from: world, base: base}
+			cv.marquee = nil
 		}
-	} else if cv.marquee != nil {
-		mq := cv.marquee
-		if abs(mq.from.X-world.X)*cm.zoom < 3 && abs(mq.from.Y-world.Y)*cm.zoom < 3 {
-			cv.sel = mq.base // a click on the canvas
-		}
-		cv.marquee = nil
 	}
-	// Space "clicks" the focused stage as it goes up: that is no click on
-	// the canvas, but a pan or a tap that plays.
-	spaceClick := cv.spaceDown || c.KeyDown(ui.KeySpace)
-	if stage.Clicked() && !spaceClick && cv.marquee == nil && c.Modifiers()&(ui.Shift|ui.Cmd) == 0 {
-		cv.sel = map[string]bool{} // a click whose press no frame saw
+}
+
+// marqueeSelect chooses the items the marquee touches, with those chosen
+// before it.
+func (a *app) marqueeSelect(b *Board, mq *marqueeOp) {
+	x0, x1 := min(mq.from.X, mq.to.X), max(mq.from.X, mq.to.X)
+	y0, y1 := min(mq.from.Y, mq.to.Y), max(mq.from.Y, mq.to.Y)
+	sel := map[string]bool{}
+	for k := range mq.base {
+		sel[k] = true
+	}
+	for i := range b.Items {
+		p := &b.Items[i]
+		ax0, ay0, ax1, ay1 := aabb(p.box(a.itemMedia(p)))
+		if ax1 >= x0 && ax0 <= x1 && ay1 >= y0 && ay0 <= y1 {
+			sel[p.UID] = true
+		}
+	}
+	a.cv.sel = sel
+}
+
+// drawOverlay draws over the canvas the snap guides, the box around a
+// selection of several, the marquee, and the wall as a drop target.
+func (a *app) drawOverlay(p *ui.Painter, r ui.Rect, b *Board, cm *camera) {
+	cv := a.cv
+	screen := func(x0, y0, x1, y1 float32) ui.Rect {
+		return ui.Rect{X: r.X + x0*cm.zoom + cm.tx, Y: r.Y + y0*cm.zoom + cm.ty, W: (x1 - x0) * cm.zoom, H: (y1 - y0) * cm.zoom}
+	}
+	for _, g := range cv.guides {
+		if g.vertical {
+			q := screen(g.at, g.from, g.at, g.to)
+			p.Fill(ui.Rect{X: q.X - 0.6, Y: q.Y, W: 1.2, H: q.H}, guideColor, 0)
+		} else {
+			q := screen(g.from, g.at, g.to, g.at)
+			p.Fill(ui.Rect{X: q.X, Y: q.Y - 0.6, W: q.W, H: 1.2}, guideColor, 0)
+		}
+	}
+	if items := a.selectedItems(b); len(items) > 1 && (cv.drag == nil || !cv.drag.moved) && cv.marquee == nil {
+		var bs []box
+		for _, it := range items {
+			x0, y0, x1, y1 := aabb(it.box(a.itemMedia(it)))
+			bs = append(bs, box{X: x0, Y: y0, W: x1 - x0, H: y1 - y0})
+		}
+		x0, y0, x1, y1 := bounds(bs)
+		q := screen(x0, y0, x1, y1)
+		p.Border(ui.Rect{X: q.X - 8, Y: q.Y - 8, W: q.W + 16, H: q.H + 16}, pal.accent.Alpha(0.6), 1, 6)
 	}
 	if mq := cv.marquee; mq != nil {
-		x0, x1 := min(mq.from.X, world.X), max(mq.from.X, world.X)
-		y0, y1 := min(mq.from.Y, world.Y), max(mq.from.Y, world.Y)
-		sel := map[string]bool{}
-		for k := range mq.base {
-			sel[k] = true
-		}
-		for i := range b.Items {
-			p := &b.Items[i]
-			ax0, ay0, ax1, ay1 := aabb(p.box(a.itemMedia(p)))
-			if ax1 >= x0 && ax0 <= x1 && ay1 >= y0 && ay0 <= y1 {
-				sel[p.UID] = true
-			}
-		}
-		cv.sel = sel
+		q := screen(min(mq.from.X, mq.to.X), min(mq.from.Y, mq.to.Y), max(mq.from.X, mq.to.X), max(mq.from.Y, mq.to.Y))
+		p.Fill(q, pal.accent.Alpha(0.1), 2)
+		p.Border(q, pal.accent.Alpha(0.7), 1, 2)
 	}
-
-	// Files from Finder, and media from the drawer, land where they drop.
-	if files := stage.DroppedFiles(); files != nil {
-		a.dropOnCanvas(b, files, world)
-	}
-	if d, ok := ui.Drop[*dragMedia](stage); ok {
-		a.place(b, d.ids, world)
-	}
-	_, dragOver := ui.DragOver[*dragMedia](stage)
-
-	a.canvasKeys(c, b, cm, stage)
-
-	// The pointer's work on the items.
-	a.updateMove(c, b, cm, world)
-	a.updateResize(c, b, world)
-	a.updateRotate(c, b, world)
-	cv.pressed = false
-
-	order := make([]int, len(b.Items))
-	for i := range order {
-		order[i] = i
-	}
-	sort.SliceStable(order, func(i, j int) bool { return b.Items[order[i]].Z < b.Items[order[j]].Z })
-	list := a.boardMedia(b)
-
-	stage.Children(func() {
-		worldBox := ui.Box(c.Key("world")).Absolute().Left(0).Top(0).Size(1, 1).TransformOrigin(0, 0).
-			Scale(cm.zoom, cm.zoom).Translate(cm.tx, cm.ty)
-		worldBox.Children(func() {
-			for _, i := range order {
-				p := &b.Items[i]
-				m := a.itemMedia(p)
-				if m == nil {
-					continue
-				}
-				bx := p.box(m)
-				ax0, ay0, ax1, ay1 := aabb(bx)
-				// Off screen: not built, but while the pointer holds it.
-				sx0, sy0 := ax0*cm.zoom+cm.tx, ay0*cm.zoom+cm.ty
-				sx1, sy1 := ax1*cm.zoom+cm.tx, ay1*cm.zoom+cm.ty
-				if sb.W > 0 && !a.held(p.UID) && (sx0 > sb.W+100 || sy0 > sb.H+100 || sx1 < -100 || sy1 < -100) {
-					continue
-				}
-				a.canvasItem(c, k, b, p, m, bx, cm, list)
-			}
-			// The outlines of what is chosen, and the handles of one, over
-			// every item.
-			for _, i := range order {
-				p := &b.Items[i]
-				if !cv.sel[p.UID] {
-					continue
-				}
-				if m := a.itemMedia(p); m != nil {
-					a.selectionOverlay(c, k, b, p, p.box(m), cm)
-				}
-			}
-			// Snap guides.
-			for _, g := range cv.guides {
-				w := 1.2 / cm.zoom
-				if g.vertical {
-					ui.Box(c).Absolute().Left(g.at-w/2).Top(g.from).Size(w, g.to-g.from).Background(ui.Hex("#ff5d8f")).PassThrough()
-				} else {
-					ui.Box(c).Absolute().Left(g.from).Top(g.at-w/2).Size(g.to-g.from, w).Background(ui.Hex("#ff5d8f")).PassThrough()
-				}
-			}
-			// The box around a selection of several.
-			if items := a.selectedItems(b); len(items) > 1 && (cv.drag == nil || !cv.drag.moved) {
-				var bs []box
-				for _, p := range items {
-					x0, y0, x1, y1 := aabb(p.box(a.itemMedia(p)))
-					bs = append(bs, box{X: x0, Y: y0, W: x1 - x0, H: y1 - y0})
-				}
-				x0, y0, x1, y1 := bounds(bs)
-				pad := 8 / cm.zoom
-				ui.Box(c).Absolute().Left(x0-pad).Top(y0-pad).Size(x1-x0+2*pad, y1-y0+2*pad).
-					Border(1/cm.zoom, k.accent.Alpha(0.6)).Radius(6 / cm.zoom).PassThrough()
-			}
-		})
-		// The marquee, on the screen.
-		if mq := cv.marquee; mq != nil {
-			x0, x1 := min(mq.from.X, world.X), max(mq.from.X, world.X)
-			y0, y1 := min(mq.from.Y, world.Y), max(mq.from.Y, world.Y)
-			ui.Box(c).Absolute().Left(x0*cm.zoom+cm.tx).Top(y0*cm.zoom+cm.ty).Size((x1-x0)*cm.zoom, (y1-y0)*cm.zoom).
-				Background(k.accent.Alpha(0.1)).Border(1, k.accent.Alpha(0.7)).Radius(2).PassThrough()
-		}
-		if dragOver {
-			ui.Box(c).Absolute().Top(6).Left(6).Right(6).Bottom(6).Radius(14).Border(2, k.accent).Background(k.accent.Alpha(0.05)).PassThrough()
-		}
-		if len(b.Items) == 0 {
-			ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(10).PassThrough().Children(func() {
-				ui.Box(c).Size(76, 76).Radius(22).Center().Background(k.accentSoft).Children(func() {
-					ui.Icon(c, icCanvas).Size(36, 36).TextColor(k.accent)
-				})
-				ui.Text(c, msg.WallEmptyTitle()).FontSize(21).FontWeight(650).MarginTop(4)
-				ui.Text(c, msg.WallEmptyHint()).
-					TextColor(k.muted).TextAlign(ui.Center).LineHeight(1.55)
-			})
-		}
-		a.selectionToolbar(c, k, b)
-		a.canvasToolbar(c, k, b, cm)
-	})
-	// A press that ended without its item built, as it went out of view.
-	if !cv.pressed {
-		if cv.drag != nil {
-			a.endMove(b)
-		}
-		cv.resize, cv.rotate = nil, nil
-	}
-	if cv.drag != nil || cv.resize != nil || cv.rotate != nil || cv.marquee != nil || cv.pan != nil {
-		c.AnimationFrame()
+	if cv.dragOver {
+		q := ui.Rect{X: r.X + 6, Y: r.Y + 6, W: r.W - 12, H: r.H - 12}
+		p.Fill(q, pal.accent.Alpha(0.05), 14)
+		p.Border(q, pal.accent, 2, 14)
 	}
 }
 
@@ -856,29 +987,9 @@ func (a *app) held(uid string) bool {
 	return (cv.resize != nil && cv.resize.uid == uid) || (cv.rotate != nil && cv.rotate.uid == uid)
 }
 
-// canvasItem builds an item of the wall.
-func (a *app) canvasItem(c *ui.Context, k colors, b *Board, p *Placement, m *Media, bx box, cm *camera, list []*Media) {
-	cv := a.cv
-	sel := cv.sel[p.UID]
-	single := sel && len(cv.sel) == 1
-	held := a.held(p.UID)
-	_ = single
-
-	item := ui.Box(c.Key(p.UID)).Absolute().Left(p.X).Top(p.Y).Size(bx.W, bx.H).Rotate(p.Rot).Label(m.Name)
-	// No lift, no raise and no motion while the pointer holds it, nor as
-	// it lets go: the item stays exactly where the pointer put it.
-	if held {
-		item.Cursor(ui.CursorGrabbing)
-	}
-	glide := cv.animating() && !held
-	// Naming Colors alone keeps the item's place and size unanimated: a
-	// transition naming none of Position, Size, Colors and Shadows animates
-	// them all, which would trail the pointer.
-	item.Transition(ui.ElementTransition{Position: glide, Size: glide, Colors: !glide, Animation: &ui.Smooth,
-		Enter: &ui.Motion{Opacity: 0, Scale: 0.85}, Exit: &ui.Motion{Opacity: 0, Scale: 0.85}})
-
-	// The frame.
-	radius, inset := float32(0), float32(0)
+// frameLook is how an item's frame shows: the radius of its picture, the
+// inset of a polaroid's, and its shadow.
+func frameLook(p *Placement, bx box, zoom float32) (radius, inset float32, sh s.BoxShadow) {
 	switch p.Frame {
 	case FrameRounded:
 		radius = bx.W * 0.045
@@ -886,156 +997,374 @@ func (a *app) canvasItem(c *ui.Context, k colors, b *Board, p *Placement, m *Med
 		radius = bx.W / 2
 	case FramePolaroid:
 		inset = bx.W * polaroidPad
-		item.Background(ui.Hex("#fbfaf7")).Radius(bx.W * 0.008)
 	case FrameFloat:
 		radius = bx.W * 0.02
 	}
-	if p.Frame != FramePolaroid {
-		// The shadow follows the frame's shape: round for a circle.
-		item.Radius(radius)
+	sa, sb := float32(0.25), float32(14)
+	switch p.Frame {
+	case FramePlain:
+		sa, sb = 0.18, 8
+	case FrameFloat:
+		sa, sb = 0.5, 44
 	}
-	{
-		sa, sb := float32(0.25), float32(14)
-		switch p.Frame {
-		case FramePlain:
-			sa, sb = 0.18, 8
-		case FrameFloat:
-			sa, sb = 0.5, 44
-		}
-		u := 1 / max(cm.zoom, 0.25) // keep shadows visible far out
-		item.Shadow(0, sb/3*u, sb*u, 0, ui.RGBA(0, 0, 0, sa))
-	}
+	u := 1 / max(zoom, 0.25) // keep shadows visible far out
+	return radius, inset, s.BoxShadow{Y: sb / 3 * u, Blur: sb * u, Color: s.RGBA(0, 0, 0, sa)}
+}
 
-	hovered := item.Hovered()
-	var player *ui.VideoPlayer
-	plays := m.Kind.moves() && a.plays(p)
-	if key := "w:" + p.UID; m.Kind.moves() && (plays || a.play.has(key)) {
-		// A paused item keeps its player, which shows the frame it
-		// stopped at.
-		player = a.play.get(a, key, m)
-		if player != nil {
-			player.SetMuted(!(single && hovered))
-			if plays && !player.Playing() && !player.Ended() {
-				player.Play()
-			} else if !plays && player.Playing() {
-				player.Pause()
-			}
-		}
+// canvasItem makes the item uid of the wall id.
+func (a *app) canvasItem(id, uid string, cm *camera) {
+	cv := a.cv
+	b := func() *Board { return a.boardOf(id) }
+	p0 := a.placement(b(), uid)
+	if p0 == nil {
+		return
 	}
-	screenW := bx.W * cm.zoom
-	item.Children(func() {
-		pic := ui.Box(c.Key("pic")).Clip().Radius(radius).Background(placeholderColor(m.ID, k.dark))
+	m := a.itemMedia(p0)
+	if m == nil {
+		return
+	}
+	// item returns the placement as it is now; an empty one as it goes.
+	item := func() *Placement {
+		if p := a.placement(b(), uid); p != nil {
+			return p
+		}
+		return &Placement{UID: uid, MediaID: m.ID, W: 1}
+	}
+	hovered := func() bool { return cv.hover == uid && cv.drag == nil && cv.marquee == nil }
+	key := "w:" + uid
+
+	el := ui.Box().Label(m.Name).Style(itemEnter, a.dyn(func() s.Attr {
+		p := item()
+		bx := p.box(m)
+		held := a.held(uid)
+		radius, _, sh := frameLook(p, bx, cm.zoom)
+		t := itemStill
+		if cv.animating() && !held && cm.at() == cv.animCam {
+			t = itemGlide
+		}
+		look := s.Of(s.Radius(radius), s.Shadow(sh))
 		if p.Frame == FramePolaroid {
-			pic.Absolute().Left(inset).Top(inset).Width(bx.W - 2*inset).Height((bx.W - 2*inset) / m.Aspect())
-		} else {
-			pic.Absolute().Top(0).Left(0).Right(0).Bottom(0)
+			look = s.Of(s.Background(s.Hex("#fbfaf7")), s.Radius(bx.W*0.008), s.Shadow(sh))
 		}
-		if p.Flip {
-			pic.Scale(-1, 1)
+		cursor := s.CursorDefault
+		if held {
+			cursor = s.CursorGrabbing
 		}
-		pic.Children(func() {
-			if player == nil || !player.Ready() {
-				if bmp := a.pics.get(m, sizeFor(screenW*2)); bmp != nil {
-					ui.Image(c, bmp).Fill().Fit(ui.Cover).Transition(ui.ElementTransition{Colors: true, Match: picMatch{m.ID}})
-				}
-			}
-			if player != nil {
-				ui.Video(c, player).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
-			}
-		})
-		a.itemName(c, p, m, bx, cm, inset, radius, hovered)
-		if m.Kind.moves() {
-			a.playButton(c, b, p, bx, cm, inset, plays, hovered && cv.drag == nil && cv.marquee == nil, screenW)
+		// Laid out at its size on the canvas, centered where it shows, and
+		// scaled there by the camera's zoom: a view of the platform in it
+		// is placed by its box before the scale, which must be on screen.
+		cx, cy := cm.toScreen(p.X+bx.W/2, p.Y+bx.H/2)
+		return s.Of(s.Position(s.Absolute), s.Left(cx-bx.W/2), s.Top(cy-bx.H/2), s.Width(bx.W), s.Height(bx.H),
+			s.Scale(cm.zoom), s.Rotate(p.Rot), look, s.Cursor(cursor), t)
+	}))
+	// No lift, no raise and no motion while the pointer holds it, nor as it
+	// lets go: the item stays exactly where the pointer put it.
+	el.OnHover(func(in bool) {
+		if in {
+			cv.hover = uid
+		} else if cv.hover == uid {
+			cv.hover = ""
 		}
-		if p.Locked && (hovered || sel) {
-			ui.Text(c, msg.ItemLocked()).FontSize(10/cm.zoom).FontWeight(600).TextColor(ui.RGB(255, 255, 255)).
-				Absolute().Top(6/cm.zoom).Right(6/cm.zoom).Padding(2/cm.zoom, 6/cm.zoom).Radius(4 / cm.zoom).
-				Background(ui.RGBA(0, 0, 0, 0.55)).PassThrough()
+		a.dirty()
+	})
+	el.OnPointer(act(a, func(ev ui.PointerEvent) { a.itemPointer(b(), cm, uid, m, ev) }))
+	el.ContextMenu(func(mn *ui.Menu) {
+		if !cv.sel[uid] {
+			cv.sel = map[string]bool{uid: true}
+			a.dirty()
 		}
-		if hovered && !sel && cv.drag == nil && cv.marquee == nil {
-			o := 2 / cm.zoom
-			ui.Box(c).Absolute().Top(-o).Left(-o).Right(-o).Bottom(-o).Border(1.5/cm.zoom, k.accent.Alpha(0.5)).Radius(radius + o).PassThrough()
+		a.itemMenu(mn, b(), item(), m)
+	})
+	ui.OnCleanup(func() {
+		// An item gone as the pointer holds it lets go.
+		if cv.drag != nil && cv.drag.press == uid {
+			cv.drag = nil
+			cv.guides = nil
+		}
+		if cv.hover == uid {
+			cv.hover = ""
 		}
 	})
 
-	// A press chooses it, and dragging moves what is chosen.
-	if holding(item) {
-		cv.pressed = true
-		if cv.drag == nil && cv.resize == nil && cv.rotate == nil {
-			cv.lastPress = p.UID
-			clickOnly := a.choose(c, p.UID)
-			if cv.sel[p.UID] {
-				op := &moveOp{press: p.UID, from: cm.toWorld(cv.ptr.X, cv.ptr.Y), start: map[string]ui.Point{}, clickOnly: clickOnly}
-				for i := range b.Items {
-					q := &b.Items[i]
-					if cv.sel[q.UID] && !q.Locked {
-						op.start[q.UID] = ui.Point{X: q.X, Y: q.Y}
-					}
+	el.Children(func() {
+		pic := ui.Box().Style(s.Overflow(s.Clip), s.Background(placeholderColor(m.ID)), a.dyn(func() s.Attr {
+			p := item()
+			bx := p.box(m)
+			radius, inset, _ := frameLook(p, bx, cm.zoom)
+			var place s.Attr = absFill
+			if p.Frame == FramePolaroid {
+				w := bx.W - 2*inset
+				place = s.Of(s.Position(s.Absolute), s.Left(inset), s.Top(inset), s.Width(w), s.Height(w/m.Aspect()))
+			}
+			flip := float32(1)
+			if p.Flip {
+				flip = -1
+			}
+			return s.Of(place, s.Radius(radius), s.ScaleX(flip))
+		}))
+		pic.Children(func() {
+			// The poster, until a frame of the video shows over it.
+			ui.Image(func() ui.ImageSource {
+				a.r()
+				p := item()
+				if h := a.wallHDR[key]; h != nil && !h.failed && h.st.Shown && !a.modal() {
+					return nil
 				}
-				cv.drag = op
+				if pl := a.play.peek(key); pl != nil && pl.Ready() {
+					return nil
+				}
+				if bmp := a.pics.get(m, sizeFor(p.W*cm.zoom*2)); bmp != nil {
+					return bmp
+				}
+				return nil
+			}).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill), ui.Animate(&ui.Transition{Colors: true, Match: picMatch{m.ID}}))
+			if m.Kind.moves() {
+				a.itemVideo(item, m, key)
+			}
+		})
+		if m.HDR {
+			a.itemHDR(item, m, cm, key)
+		}
+		a.itemName(item, m, cm, hovered)
+		if m.Kind.moves() {
+			a.playButton(id, item, m, cm, hovered)
+		}
+		a.show(func() bool { p := item(); return p.Locked && (cv.hover == uid || cv.sel[uid]) }, func() {
+			ui.Text(msg.ItemLocked()).PassThrough(true).Style(s.FontWeight(600), s.TextColor(white), s.Background(s.RGBA(0, 0, 0, 0.55)),
+				a.dyn(func() s.Attr {
+					z := cm.zoom
+					return s.Of(s.FontSize(10/z), s.Position(s.Absolute), s.Top(6/z), s.Right(6/z), s.Padding(2/z, 6/z), s.Radius(4/z))
+				}))
+		})
+		a.show(func() bool { return hovered() && !cv.sel[uid] }, func() {
+			ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.BorderColor(pal.accent.Alpha(0.5)), a.dyn(func() s.Attr {
+				p := item()
+				radius, _, _ := frameLook(p, p.box(m), cm.zoom)
+				o := 2 / cm.zoom
+				return s.Of(s.Top(-o), s.Left(-o), s.Right(-o), s.Bottom(-o), s.BorderWidth(1.5/cm.zoom), s.Radius(radius+o))
+			}))
+		})
+	})
+}
+
+// itemPointer is the pointer on an item: a press chooses it, and a drag
+// moves what is chosen; a double click opens it.
+func (a *app) itemPointer(b *Board, cm *camera, uid string, m *Media, ev ui.PointerEvent) {
+	cv := a.cv
+	if cv.pan != nil || (ev.Kind == ui.PointerPress && (ev.Button == 2 || (ev.Button == 0 && a.spaceHeld()))) {
+		a.stagePointer(b, cm, ev)
+		return
+	}
+	w := a.worldAt(cm, ev.Window)
+	switch ev.Kind {
+	case ui.PointerPress:
+		if ev.Button != 0 {
+			return
+		}
+		if ev.Clicks == 2 {
+			list := a.boardMedia(b)
+			a.openViewer(list, indexIn(list, m.ID), false)
+			return
+		}
+		if cv.drag != nil || cv.resize != nil || cv.rotate != nil {
+			return
+		}
+		clickOnly := a.choose(ev.Mods, uid)
+		if !cv.sel[uid] {
+			return
+		}
+		op := &moveOp{press: uid, from: w, start: map[string]ui.Point{}, clickOnly: clickOnly}
+		for i := range b.Items {
+			q := &b.Items[i]
+			if cv.sel[q.UID] && !q.Locked {
+				op.start[q.UID] = ui.Point{X: q.X, Y: q.Y}
 			}
 		}
-	} else if cv.drag != nil && cv.drag.press == p.UID {
-		a.endMove(b)
-	}
-	if item.Clicked() {
-		if cv.lastPress == p.UID {
-			cv.lastPress = ""
-		} else if a.choose(c, p.UID) {
-			cv.sel = map[string]bool{p.UID: true}
+		cv.drag = op
+		cv.animUntil = time.Time{} // the pointer moves it, as it is
+	case ui.PointerMove:
+		if cv.drag != nil && cv.drag.press == uid {
+			a.updateMove(b, cm, w, ev.Mods)
+		}
+	case ui.PointerRelease, ui.PointerCancel:
+		if cv.drag != nil && cv.drag.press == uid {
+			a.endMove(b)
 		}
 	}
-	if item.DoubleClicked() {
-		a.openViewer(list, indexIn(list, m.ID), false)
+}
+
+// itemVideo is the video of an item that moves, in native UI's player,
+// unless the system's plays it in HDR (itemHDR); a paused item keeps its
+// player, which shows the frame it stopped at.
+func (a *app) itemVideo(item func() *Placement, m *Media, key string) {
+	cv := a.cv
+	uid := item().UID
+	rebuild(a, func() *ui.VideoPlayer {
+		if a.itemHDRPlayer(item, m, key) != nil || !(a.plays(item()) || a.play.has(key)) {
+			return nil
+		}
+		return a.play.get(a, key, m)
+	}, func(pl *ui.VideoPlayer) {
+		if pl == nil {
+			return
+		}
+		ui.Video(pl).Fit(ui.Cover).Style(absFill)
+		ui.Watch(func() [2]bool {
+			a.r()
+			return [2]bool{a.plays(item()), !(cv.hover == uid && len(cv.sel) == 1 && cv.sel[uid])}
+		}, func(v, _ [2]bool) {
+			pl.SetMuted(v[1])
+			switch {
+			case v[0] && !pl.Playing() && !pl.Ended():
+				pl.Play()
+			case !v[0] && pl.Playing():
+				pl.Pause()
+			}
+		})
+	})
+}
+
+// itemHDRPlayer is the system's player of an item's HDR video, which
+// plays it in HDR, or nil: for a video that is not HDR, one past the
+// limit, or without the native module, which play the tone mapped copy.
+func (a *app) itemHDRPlayer(item func() *Placement, m *Media, key string) *wallHDR {
+	if m.HDR && (a.plays(item()) || a.wallHDR[key] != nil) {
+		return a.wallPlayer(key, m)
 	}
-	item.ContextMenu(func(mn *ui.Menu) { a.itemMenu(mn, b, p, m, list) })
+	return nil
+}
+
+// itemHDR shows the system's player of an item's HDR video, over its
+// picture, as bright as the screen allows.
+func (a *app) itemHDR(item func() *Placement, m *Media, cm *camera, key string) {
+	cv := a.cv
+	uid := item().UID
+	rebuild(a, func() *wallHDR { return a.itemHDRPlayer(item, m, key) }, func(h *wallHDR) {
+		if h == nil {
+			return
+		}
+		// The system's view shows over the item's picture, and turns and
+		// mirrors the video inside it to match the item; what paints after
+		// it shows over it, its children first. MyGo places a view of the
+		// platform, and cuts it, by its box before poses (1.0.0-beta.4): it
+		// is laid out at the size it shows and scaled back by the zoom, so
+		// that box is where it shows, outside the picture's clip.
+		// A modal dialog's scrim does not dim views of the platform: under
+		// one, the poster stands in for the video. It stays opaque, as the
+		// window places no view it does not paint.
+		a.show(func() bool { return !a.modal() }, func() {
+			ui.NativeView(h.view).PassThrough(true).Style(a.dyn(func() s.Attr {
+				p := item()
+				bx := p.box(m)
+				radius, inset, _ := frameLook(p, bx, cm.zoom)
+				x, y, w, hh := float32(0), float32(0), bx.W, bx.H
+				if p.Frame == FramePolaroid {
+					x, y, w = inset, inset, bx.W-2*inset
+					hh = w / m.Aspect()
+				}
+				z := cm.zoom
+				sw, sh := w*z, hh*z
+				return s.Of(s.Position(s.Absolute), s.Left(x+(w-sw)/2), s.Top(y+(hh-sh)/2), s.Width(sw), s.Height(sh),
+					s.Scale(1/z), s.Radius(radius*z))
+			})).Children(func() {
+				// The poster, until a frame shows.
+				ui.Image(func() ui.ImageSource {
+					a.r()
+					if h.st.Shown {
+						return nil
+					}
+					if bmp := a.pics.get(m, sizeFor(item().W*cm.zoom*2)); bmp != nil {
+						return bmp
+					}
+					return nil
+				}).Fit(ui.Cover).Style(s.Width(s.Fill), s.Height(s.Fill), a.dyn(func() s.Attr {
+					return s.ScaleX(b2f(item().Flip, -1, 1))
+				}))
+				pointerCover()
+			})
+		})
+		type want struct {
+			playing, muted bool
+			rot, aspect    float64
+			flip           bool
+		}
+		ui.Watch(func() want {
+			a.r()
+			p := item()
+			bx := p.box(m)
+			aspect := float64(bx.W / bx.H)
+			if p.Frame == FramePolaroid {
+				aspect = float64(m.Aspect())
+			}
+			return want{
+				// Under the viewer it waits, paused.
+				playing: a.plays(p) && a.viewer == nil && !a.modal(),
+				muted:   !(cv.hover == uid && len(cv.sel) == 1 && cv.sel[uid]),
+				rot:     float64(p.Rot), aspect: aspect, flip: p.Flip,
+			}
+		}, func(v, _ want) {
+			h.setMuted(v.muted)
+			h.setPlaying(v.playing)
+			h.setTurn(v.rot, v.flip, v.aspect)
+		})
+	})
 }
 
 // selectionOverlay outlines a chosen item, with the handles that resize
 // and turn it when it is chosen alone.
-func (a *app) selectionOverlay(c *ui.Context, k colors, b *Board, p *Placement, bx box, cm *camera) {
+func (a *app) selectionOverlay(id, uid string, cm *camera) {
 	cv := a.cv
-	held := a.held(p.UID)
-	ov := ui.Box(c.Key("sel-"+p.UID)).Absolute().Left(p.X).Top(p.Y).Size(bx.W, bx.H).Rotate(p.Rot).PassThrough().ZIndex(200000)
-	if cv.animating() && !held {
-		ov.Transition(ui.ElementTransition{Position: true, Size: true, Animation: &ui.Smooth})
+	b := func() *Board { return a.boardOf(id) }
+	p0 := a.placement(b(), uid)
+	if p0 == nil {
+		return
 	}
-	radius := float32(0)
-	switch p.Frame {
-	case FrameRounded:
-		radius = bx.W * 0.045
-	case FrameCircle:
-		radius = bx.W / 2
-	case FrameFloat:
-		radius = bx.W * 0.02
+	m := a.itemMedia(p0)
+	item := func() *Placement {
+		if p := a.placement(b(), uid); p != nil {
+			return p
+		}
+		return &Placement{UID: uid, MediaID: m.ID, W: 1}
 	}
-	ov.Children(func() {
-		o := 2 / cm.zoom
-		col, w := k.accent, float32(1.5)
-		if len(cv.sel) > 1 {
-			col, w = k.accent.Alpha(0.55), 1
+	radiusOf := func(p *Placement, bx box) float32 {
+		if p.Frame == FramePolaroid {
+			return 0
 		}
-		ui.Box(c).Absolute().Top(-o).Left(-o).Right(-o).Bottom(-o).Border(w/cm.zoom, col).Radius(radius + o).PassThrough()
-		if len(cv.sel) == 1 && !p.Locked && !(held && cv.drag != nil) {
-			a.handles(c, k, b, p, bx, cm)
+		r, _, _ := frameLook(p, bx, 1)
+		return r
+	}
+	ui.Box().PassThrough(true).Style(s.ZIndex(200000), a.dyn(func() s.Attr {
+		p := item()
+		bx := p.box(m)
+		t := ui.Animate(nil)
+		if cv.animating() && !a.held(uid) {
+			t = ui.Animate(&ui.Transition{Position: true, Size: true, Pose: true})
 		}
+		return s.Of(s.Position(s.Absolute), s.Left(p.X), s.Top(p.Y), s.Width(bx.W), s.Height(bx.H), s.Rotate(p.Rot), t)
+	})).Children(func() {
+		ui.Box().PassThrough(true).Style(s.Position(s.Absolute), a.dyn(func() s.Attr {
+			p := item()
+			o := 2 / cm.zoom
+			col, w := pal.accent, float32(1.5)
+			if len(cv.sel) > 1 {
+				col, w = pal.accent.Alpha(0.55), 1
+			}
+			return s.Of(s.Top(-o), s.Left(-o), s.Right(-o), s.Bottom(-o), s.BorderWidth(w/cm.zoom), s.BorderColor(col),
+				s.Radius(radiusOf(p, p.box(m))+o))
+		}))
+		a.show(func() bool {
+			p := item()
+			return len(cv.sel) == 1 && !p.Locked && !(a.held(uid) && cv.drag != nil)
+		}, func() { a.handles(b, item, m, cm) })
 	})
-}
-
-// holding tells whether the primary button presses e, wherever the
-// pointer went since: Pressed ends as a quick move leaves the element,
-// which would drop a small handle midway.
-func holding(e ui.Element) bool {
-	b, ok := e.PressedButton()
-	return ok && b == 0
 }
 
 // choose updates the selection for a press on an item: Shift or Cmd
 // toggle it, else it alone is chosen, unless already among several, which
 // clickOnly reports, as a click without a drag then chooses it alone.
-func (a *app) choose(c *ui.Context, uid string) (clickOnly bool) {
+func (a *app) choose(mods ui.Modifiers, uid string) (clickOnly bool) {
 	cv := a.cv
-	switch mods := c.Modifiers(); {
+	switch {
 	case mods&(ui.Shift|ui.Cmd) != 0:
 		if cv.sel[uid] {
 			delete(cv.sel, uid)
@@ -1052,98 +1381,158 @@ func (a *app) choose(c *ui.Context, uid string) (clickOnly bool) {
 
 // itemName shows the item's name as the setting says: in a polaroid's
 // strip, else over the foot of its picture, borderless, on a soft shade.
-func (a *app) itemName(c *ui.Context, p *Placement, m *Media, bx box, cm *camera, inset, radius float32, hovered bool) {
-	screenW := bx.W * cm.zoom
-	show := false
-	switch a.set().Names {
-	case NamesAlways:
-		show = true
-	case NamesHover:
-		show = hovered && a.cv.drag == nil && a.cv.marquee == nil
-	}
-	if !show || screenW < 90 {
-		return
-	}
+func (a *app) itemName(item func() *Placement, m *Media, cm *camera, hovered func() bool) {
 	name := trimExt(m.Name)
-	motion := &ui.Motion{Opacity: 0}
-	if p.Frame == FramePolaroid {
-		ui.Text(c.Key("name"), name).FontSize(bx.W * 0.045).TextColor(ui.Hex("#55524c")).SingleLine().
-			Absolute().Left(inset * 1.4).Right(inset * 1.4).Bottom(bx.W * polaroidBottom * 0.34).PassThrough().
-			Transition(ui.ElementTransition{Colors: true, Enter: motion, Exit: motion})
-		return
-	}
-	// The size of the text on the screen stays about the same as the
-	// wall zooms, but never outgrows the item.
-	fs := min(11.5/cm.zoom, bx.W*0.07)
-	pad := fs * 0.8
-	h := fs * 3.2
-	shade := ui.Box(c.Key("name")).Absolute().Left(0).Right(0).Bottom(0).Height(h).PassThrough().
-		Radius(0, 0, radius, radius).
-		Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.55), 180).
-		Transition(ui.ElementTransition{Colors: true, Enter: motion, Exit: motion})
-	if p.Frame == FrameCircle {
-		// A circle's foot is too narrow for a shade: a chip instead.
-		shade = ui.Box(c.Key("name")).Absolute().Left(bx.W*0.2).Right(bx.W*0.2).Bottom(bx.H*0.1).PassThrough().
-			Padding(fs*0.3, fs*0.7).Radius(fs).Background(ui.RGBA(0, 0, 0, 0.5)).
-			Transition(ui.ElementTransition{Colors: true, Enter: motion, Exit: motion})
-		pad, h = 0, 0
-	}
-	shade.Children(func() {
-		t := ui.Text(c, name).FontSize(fs).FontWeight(550).TextColor(ui.RGBA(255, 255, 255, 0.95)).SingleLine().PassThrough()
-		if h > 0 {
-			t.Absolute().Left(pad).Right(pad).Bottom(pad * 0.8)
-		} else {
-			t.TextAlign(ui.Center)
+	const (
+		hidden = iota
+		strip
+		chip
+		shade
+	)
+	rebuild(a, func() int {
+		p := item()
+		show := false
+		switch a.set().Names {
+		case NamesAlways:
+			show = true
+		case NamesHover:
+			show = hovered()
+		}
+		if !show || p.W*cm.zoom < 90 {
+			return hidden
+		}
+		switch p.Frame {
+		case FramePolaroid:
+			return strip
+		case FrameCircle:
+			// A circle's foot is too narrow for a shade: a chip instead.
+			return chip
+		}
+		return shade
+	}, func(k int) {
+		switch k {
+		case strip:
+			ui.Text(name).PassThrough(true).Style(fadeInOut, s.TextColor(s.Hex("#55524c")), s.SingleLine(true), a.dyn(func() s.Attr {
+				p := item()
+				inset := p.W * polaroidPad
+				return s.Of(s.FontSize(p.W*0.045), s.Position(s.Absolute), s.Left(inset*1.4), s.Right(inset*1.4), s.Bottom(p.W*polaroidBottom*0.34))
+			}))
+		case chip:
+			ui.Box().PassThrough(true).Style(fadeInOut, s.Background(s.RGBA(0, 0, 0, 0.5)), a.dyn(func() s.Attr {
+				p := item()
+				bx := p.box(m)
+				fs := min(11.5/cm.zoom, bx.W*0.07)
+				return s.Of(s.Position(s.Absolute), s.Left(bx.W*0.2), s.Right(bx.W*0.2), s.Bottom(bx.H*0.1), s.Padding(fs*0.3, fs*0.7), s.Radius(fs))
+			})).Children(func() {
+				ui.Text(name).PassThrough(true).Style(s.FontWeight(550), s.TextColor(s.RGBA(255, 255, 255, 0.95)), s.SingleLine(true), s.TextAlign(s.Center),
+					s.FontSize(a.num(func() float32 { return min(11.5/cm.zoom, item().W*0.07) })))
+			})
+		case shade:
+			// The size of the text on the screen stays about the same as
+			// the wall zooms, but never outgrows the item.
+			ui.Box().PassThrough(true).Style(fadeInOut, s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0),
+				ui.GradientFill(ui.LinearGradient{Angle: 180, From: s.RGBA(0, 0, 0, 0), To: s.RGBA(0, 0, 0, 0.55)}),
+				a.dyn(func() s.Attr {
+					p := item()
+					radius, _, _ := frameLook(p, p.box(m), cm.zoom)
+					fs := min(11.5/cm.zoom, p.W*0.07)
+					return s.Of(s.Height(fs*3.2), s.Radius(0, 0, radius, radius))
+				})).Children(func() {
+				ui.Text(name).PassThrough(true).Style(s.FontWeight(550), s.TextColor(s.RGBA(255, 255, 255, 0.95)), s.SingleLine(true),
+					a.dyn(func() s.Attr {
+						fs := min(11.5/cm.zoom, item().W*0.07)
+						pad := fs * 0.8
+						return s.Of(s.FontSize(fs), s.Position(s.Absolute), s.Left(pad), s.Right(pad), s.Bottom(pad*0.8))
+					}))
+			})
 		}
 	})
 }
 
 // handles are the corners that resize the item chosen and the knob above
 // it that turns it.
-func (a *app) handles(c *ui.Context, k colors, b *Board, p *Placement, bx box, cm *camera) {
+func (a *app) handles(b func() *Board, item func() *Placement, m *Media, cm *camera) {
 	cv := a.cv
-	hs := 11 / cm.zoom
-	white := ui.RGB(255, 255, 255)
+	uid := item().UID
 	// The cursors of the corners, turned with the item.
-	diag := [2]ui.Cursor{ui.CursorResizeNWSE, ui.CursorResizeNESW}
-	turn := int(math.Round(float64(normDeg(p.Rot))/90)) & 1
+	diag := [2]s.CursorShape{s.CursorResizeNWSE, s.CursorResizeNESW}
 	for i, d := range [4][2]float32{{0, 0}, {1, 0}, {1, 1}, {0, 1}} {
-		h := ui.Box(c.Key(fmt.Sprint("corner", i))).Absolute().Left(d[0]*bx.W-hs/2).Top(d[1]*bx.H-hs/2).Size(hs, hs).
-			Radius(hs/2).Background(white).Border(1.5/cm.zoom, k.accent).Cursor(diag[(i+turn)&1]).
-			Shadow(0, 1/cm.zoom, 3/cm.zoom, 0, ui.RGBA(0, 0, 0, 0.3))
-		if holding(h) {
-			cv.pressed = true
-			if cv.resize == nil && cv.drag == nil {
-				cv.resize = &resizeOp{uid: p.UID, corner: i, anchor: corners(bx)[(i+2)%4], rot: p.Rot}
-				a.checkpoint(b)
+		ui.Box().Style(s.Background(white), s.BorderColor(pal.accent), a.dyn(func() s.Attr {
+			p := item()
+			bx := p.box(m)
+			hs := 11 / cm.zoom
+			turn := int(math.Round(float64(normDeg(p.Rot))/90)) & 1
+			return s.Of(s.Position(s.Absolute), s.Left(d[0]*bx.W-hs/2), s.Top(d[1]*bx.H-hs/2), s.Width(hs), s.Height(hs),
+				s.Radius(hs/2), s.BorderWidth(1.5/cm.zoom), s.Cursor(diag[(i+turn)&1]),
+				s.Shadow(s.BoxShadow{Y: 1 / cm.zoom, Blur: 3 / cm.zoom, Color: s.RGBA(0, 0, 0, 0.3)}))
+		})).OnPointer(act(a, func(ev ui.PointerEvent) {
+			switch ev.Kind {
+			case ui.PointerPress:
+				if ev.Button == 0 && cv.resize == nil && cv.drag == nil {
+					p := item()
+					cv.animUntil = time.Time{}
+					cv.resize = &resizeOp{uid: uid, corner: i, anchor: corners(p.box(m))[(i+2)%4], rot: p.Rot}
+					a.checkpoint(b())
+				}
+			case ui.PointerMove:
+				if cv.resize != nil && cv.resize.uid == uid {
+					a.updateResize(b(), a.worldAt(cm, ev.Window))
+				}
+			case ui.PointerRelease, ui.PointerCancel:
+				if cv.resize != nil {
+					cv.resize = nil
+					a.store.save()
+				}
 			}
-		}
+		}))
 	}
 	// The knob, on a stem above the top edge.
-	stem := 22 / cm.zoom
-	ui.Box(c).Absolute().Left(bx.W/2-0.75/cm.zoom).Top(-stem).Size(1.5/cm.zoom, stem).Background(k.accent).PassThrough()
-	ks := 14 / cm.zoom
-	knob := ui.Box(c.Key("rotate")).Absolute().Left(bx.W/2-ks/2).Top(-stem-ks).Size(ks, ks).Radius(ks/2).
-		Background(k.accent).Border(2/cm.zoom, white).Cursor(ui.CursorCrosshair).
-		Tooltip(msg.RotateKnobTip()).
-		Shadow(0, 1/cm.zoom, 3/cm.zoom, 0, ui.RGBA(0, 0, 0, 0.3))
-	if holding(knob) {
-		cv.pressed = true
-		if cv.rotate == nil && cv.drag == nil {
-			center := ui.Point{X: bx.cx(), Y: bx.cy()}
-			w := cm.toWorld(cv.ptr.X, cv.ptr.Y)
-			cv.rotate = &rotateOp{uid: p.UID, center: center, a0: math.Atan2(float64(w.Y-center.Y), float64(w.X-center.X)), rot0: p.Rot}
-			a.checkpoint(b)
+	ui.Box().PassThrough(true).Style(s.Background(pal.accent), a.dyn(func() s.Attr {
+		bx := item().box(m)
+		stem := 22 / cm.zoom
+		return s.Of(s.Position(s.Absolute), s.Left(bx.W/2-0.75/cm.zoom), s.Top(-stem), s.Width(1.5/cm.zoom), s.Height(stem))
+	}))
+	ui.Box().Tooltip(msg.RotateKnobTip()).Style(s.Background(pal.accent), s.BorderColor(white), s.Cursor(s.CursorCrosshair), a.dyn(func() s.Attr {
+		bx := item().box(m)
+		stem, ks := 22/cm.zoom, 14/cm.zoom
+		return s.Of(s.Position(s.Absolute), s.Left(bx.W/2-ks/2), s.Top(-stem-ks), s.Width(ks), s.Height(ks), s.Radius(ks/2),
+			s.BorderWidth(2/cm.zoom), s.Shadow(s.BoxShadow{Y: 1 / cm.zoom, Blur: 3 / cm.zoom, Color: s.RGBA(0, 0, 0, 0.3)}))
+	})).OnPointer(act(a, func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button != 0 {
+				return
+			}
+			p := item()
+			if ev.Clicks == 2 {
+				cv.rotate = nil
+				p.Rot = 0
+				a.store.save()
+				return
+			}
+			if cv.rotate == nil && cv.drag == nil {
+				bx := p.box(m)
+				center := ui.Point{X: bx.cx(), Y: bx.cy()}
+				w := a.worldAt(cm, ev.Window)
+				cv.animUntil = time.Time{}
+				cv.rotate = &rotateOp{uid: uid, center: center, a0: math.Atan2(float64(w.Y-center.Y), float64(w.X-center.X)), rot0: p.Rot}
+				a.checkpoint(b())
+			}
+		case ui.PointerMove:
+			if cv.rotate != nil && cv.rotate.uid == uid {
+				a.updateRotate(b(), a.worldAt(cm, ev.Window), ev.Mods)
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			if cv.rotate != nil {
+				cv.rotate = nil
+				a.store.save()
+			}
 		}
-	}
-	if knob.DoubleClicked() {
-		p.Rot = 0
-		a.store.save()
-	}
+	}))
 }
 
 // updateMove moves the items being dragged, snapping them to the others.
-func (a *app) updateMove(c *ui.Context, b *Board, cm *camera, w ui.Point) {
+func (a *app) updateMove(b *Board, cm *camera, w ui.Point, mods ui.Modifiers) {
 	cv := a.cv
 	op := cv.drag
 	cv.guides = nil
@@ -1163,14 +1552,14 @@ func (a *app) updateMove(c *ui.Context, b *Board, cm *camera, w ui.Point) {
 	}
 	// Snap the box of what moves to the edges and centers of the rest;
 	// Cmd held moves freely.
-	if a.set().Snap && c.Modifiers()&ui.Cmd == 0 {
+	if a.set().Snap && mods&ui.Cmd == 0 {
 		var moving, others []box
 		var lx, ly []float32
 		for i := range b.Items {
 			p := &b.Items[i]
 			x0, y0, x1, y1 := aabb(p.box(a.itemMedia(p)))
-			if s, ok := op.start[p.UID]; ok {
-				ox, oy := s.X-p.X, s.Y-p.Y
+			if st, ok := op.start[p.UID]; ok {
+				ox, oy := st.X-p.X, st.Y-p.Y
 				moving = append(moving, box{X: x0 + ox, Y: y0 + oy, W: x1 - x0, H: y1 - y0})
 			} else {
 				others = append(others, box{X: x0, Y: y0, W: x1 - x0, H: y1 - y0})
@@ -1205,9 +1594,9 @@ func (a *app) updateMove(c *ui.Context, b *Board, cm *camera, w ui.Point) {
 			}
 		}
 	}
-	for uid, s := range op.start {
-		if p := b.item(uid); p != nil {
-			p.X, p.Y = s.X+dx, s.Y+dy
+	for uid, st := range op.start {
+		if p := a.placement(b, uid); p != nil {
+			p.X, p.Y = st.X+dx, st.Y+dy
 		}
 	}
 }
@@ -1247,12 +1636,12 @@ func (a *app) endMove(b *Board) {
 
 // updateResize resizes the item by the corner held, its opposite corner
 // staying where it is, its proportions kept.
-func (a *app) updateResize(c *ui.Context, b *Board, w ui.Point) {
+func (a *app) updateResize(b *Board, w ui.Point) {
 	op := a.cv.resize
 	if op == nil {
 		return
 	}
-	p := b.item(op.uid)
+	p := a.placement(b, op.uid)
 	if p == nil {
 		a.cv.resize = nil
 		return
@@ -1271,23 +1660,22 @@ func (a *app) updateResize(c *ui.Context, b *Board, w ui.Point) {
 	cx, cy := rotatePt(sx*nw/2, sy*nh/2, op.rot)
 	p.W = nw
 	p.X, p.Y = op.anchor.X+cx-nw/2, op.anchor.Y+cy-nh/2
-	_ = c
 }
 
 // updateRotate turns the item about its center as the knob goes round.
-func (a *app) updateRotate(c *ui.Context, b *Board, w ui.Point) {
+func (a *app) updateRotate(b *Board, w ui.Point, mods ui.Modifiers) {
 	op := a.cv.rotate
 	if op == nil {
 		return
 	}
-	p := b.item(op.uid)
+	p := a.placement(b, op.uid)
 	if p == nil {
 		a.cv.rotate = nil
 		return
 	}
 	ang := math.Atan2(float64(w.Y-op.center.Y), float64(w.X-op.center.X))
 	deg := float64(normDeg(op.rot0 + float32((ang-op.a0)*180/math.Pi)))
-	if c.Modifiers()&ui.Shift != 0 {
+	if mods&ui.Shift != 0 {
 		deg = math.Round(deg/15) * 15
 	} else if r := math.Round(deg/90) * 90; math.Abs(deg-r) < 2.5 {
 		deg = r // a light pull to the square
@@ -1296,212 +1684,188 @@ func (a *app) updateRotate(c *ui.Context, b *Board, w ui.Point) {
 }
 
 // itemMenu is an item's context menu.
-func (a *app) itemMenu(mn *ui.Menu, b *Board, p *Placement, m *Media, list []*Media) {
-	if !a.cv.sel[p.UID] {
-		a.cv.sel = map[string]bool{p.UID: true}
-	}
-	if mn.Item(msg.Open()).Chosen() {
+func (a *app) itemMenu(mn *ui.Menu, b *Board, p *Placement, m *Media) {
+	open := func() {
+		list := a.boardMedia(b)
 		a.openViewer(list, indexIn(list, m.ID), false)
 	}
+	mn.Item(msg.Open()).OnClick(a.do(open))
 	if m.Kind.moves() {
 		label := msg.Pause()
 		if !a.plays(p) {
 			label = msg.Play()
 		}
-		if mn.Item(label).Shortcut(0, ui.KeyK).Chosen() {
-			a.togglePlayback(b, a.movingItems(b))
-		}
+		mn.Item(label).Shortcut(0, ui.KeyK).OnClick(a.do(func() { a.togglePlayback(b, a.movingItems(b)) }))
 	}
 	mn.Separator()
-	if mn.Item(msg.BringToFront()).Shortcut(ui.Cmd, ui.KeyBracketRight).Chosen() {
-		a.layer(b, 2)
-	}
-	if mn.Item(msg.BringForward()).Shortcut(0, ui.KeyBracketRight).Chosen() {
-		a.layer(b, 1)
-	}
-	if mn.Item(msg.SendBackward()).Shortcut(0, ui.KeyBracketLeft).Chosen() {
-		a.layer(b, -1)
-	}
-	if mn.Item(msg.SendToBack()).Shortcut(ui.Cmd, ui.KeyBracketLeft).Chosen() {
-		a.layer(b, -2)
-	}
+	mn.Item(msg.BringToFront()).Shortcut(ui.Cmd, ui.KeyBracketRight).OnClick(a.do(func() { a.layer(b, 2) }))
+	mn.Item(msg.BringForward()).Shortcut(0, ui.KeyBracketRight).OnClick(a.do(func() { a.layer(b, 1) }))
+	mn.Item(msg.SendBackward()).Shortcut(0, ui.KeyBracketLeft).OnClick(a.do(func() { a.layer(b, -1) }))
+	mn.Item(msg.SendToBack()).Shortcut(ui.Cmd, ui.KeyBracketLeft).OnClick(a.do(func() { a.layer(b, -2) }))
 	mn.Separator()
 	mn.Submenu(msg.Frame(), func(sm *ui.Menu) {
 		for i, f := range frames {
-			if sm.Item(f.name()).Checked(p.Frame == Frame(i)).Chosen() {
+			sm.Item(f.name()).Checked(p.Frame == Frame(i)).OnClick(a.do(func() {
 				a.edit(b, func(q *Placement, _ *Media) { q.Frame = Frame(i) })
-			}
+			}))
 		}
 	})
 	mn.Submenu(msg.Size(), func(sm *ui.Menu) {
-		for _, s := range []struct {
+		for _, sz := range []struct {
 			n func() string
 			w float32
 		}{{msg.SizeSmall, 200}, {msg.SizeMedium, 320}, {msg.SizeLarge, 560}, {msg.SizeHuge, 960}} {
-			if sm.Item(s.n()).Chosen() {
+			sm.Item(sz.n()).OnClick(a.do(func() {
 				a.edit(b, func(q *Placement, m *Media) {
 					cx, cy := q.X+q.W/2, q.Y+q.height(m)/2
-					q.W = s.w
+					q.W = sz.w
 					q.X, q.Y = cx-q.W/2, cy-q.height(m)/2
 				})
-			}
+			}))
 		}
 	})
 	mn.Submenu(msg.Rotate(), func(sm *ui.Menu) {
-		if sm.Item(msg.RotateRight()).Chosen() {
-			a.edit(b, func(q *Placement, _ *Media) { q.Rot = normDeg(q.Rot + 90) })
-		}
-		if sm.Item(msg.RotateLeft()).Chosen() {
-			a.edit(b, func(q *Placement, _ *Media) { q.Rot = normDeg(q.Rot - 90) })
-		}
-		if sm.Item(msg.Straighten()).Chosen() {
-			a.edit(b, func(q *Placement, _ *Media) { q.Rot = 0 })
-		}
+		sm.Item(msg.RotateRight()).OnClick(a.do(func() { a.edit(b, func(q *Placement, _ *Media) { q.Rot = normDeg(q.Rot + 90) }) }))
+		sm.Item(msg.RotateLeft()).OnClick(a.do(func() { a.edit(b, func(q *Placement, _ *Media) { q.Rot = normDeg(q.Rot - 90) }) }))
+		sm.Item(msg.Straighten()).OnClick(a.do(func() { a.edit(b, func(q *Placement, _ *Media) { q.Rot = 0 }) }))
 	})
-	if mn.Item(msg.FlipHorizontally()).Shortcut(0, ui.KeyH).Chosen() {
+	mn.Item(msg.FlipHorizontally()).Shortcut(0, ui.KeyH).OnClick(a.do(func() {
 		a.edit(b, func(q *Placement, _ *Media) { q.Flip = !q.Flip })
-	}
+	}))
 	lock := msg.Lock()
 	if p.Locked {
 		lock = msg.Unlock()
 	}
-	if mn.Item(lock).Shortcut(ui.Cmd, ui.KeyL).Chosen() {
-		on := !p.Locked
-		a.edit(b, func(q *Placement, _ *Media) { q.Locked = on })
-	}
+	on := !p.Locked
+	mn.Item(lock).Shortcut(ui.Cmd, ui.KeyL).OnClick(a.do(func() { a.edit(b, func(q *Placement, _ *Media) { q.Locked = on }) }))
 	mn.Separator()
-	if mn.Item(msg.Duplicate()).Shortcut(ui.Cmd, ui.KeyD).Chosen() {
-		a.duplicateSelected(b)
-	}
+	mn.Item(msg.Duplicate()).Shortcut(ui.Cmd, ui.KeyD).OnClick(a.do(func() { a.duplicateSelected(b) }))
 	fav := msg.Favorite()
 	if a.store.Favorites[m.ID] {
 		fav = msg.Unfavorite()
 	}
-	if mn.Item(fav).Chosen() {
-		a.toggleFavorite(m.ID)
-	}
-	if mn.Item(msg.RevealInFinder()).Chosen() {
-		a.reveal(m)
-	}
+	mn.Item(fav).OnClick(a.do(func() { a.toggleFavorite(m.ID) }))
+	mn.Item(msg.RevealInFinder()).OnClick(func() { a.reveal(m) })
 	mn.Separator()
-	if mn.Item(msg.RemoveFromWall()).Shortcut(0, ui.KeyBackspace).Chosen() {
-		a.deleteSelected(b)
-	}
+	mn.Item(msg.RemoveFromWall()).Shortcut(0, ui.KeyBackspace).OnClick(a.do(func() { a.deleteSelected(b) }))
 }
 
-// canvasKeys are the keys of the wall.
-func (a *app) canvasKeys(c *ui.Context, b *Board, cm *camera, stage ui.Element) {
-	if a.viewer != nil || a.palette.Open || a.prefs || c.FocusTakesText() {
-		return
-	}
+// canvasKeys are the keys of the wall, while it shows under no viewer.
+func (a *app) canvasKeys() {
+	c := a.c
 	cv := a.cv
-	sb := cv.stageBounds
-	vh := sb.H - 56
 	// K plays and pauses the videos chosen, or all; so does a tap of Space
 	// that didn't pan.
-	spaceTap := false
-	if down := c.KeyDown(ui.KeySpace); down != cv.spaceDown {
-		if down {
-			cv.spacePanned = false
-		} else {
-			spaceTap = !cv.spacePanned
-		}
-		cv.spaceDown = down
-	}
-	if cv.pan != nil {
-		cv.spacePanned = true
-	}
-	switch {
-	case c.Shortcut(0, ui.KeyK), spaceTap && a.hasMovingChoice(b):
-		a.togglePlayback(b, a.movingItems(b))
-	case c.Shortcut(ui.Cmd, ui.KeyZ):
-		a.undo(b)
-	case c.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ), c.Shortcut(ui.Cmd, ui.KeyY):
-		a.redo(b)
-	case c.Shortcut(ui.Cmd, ui.KeyA):
-		cv.sel = map[string]bool{}
-		for _, p := range b.Items {
-			cv.sel[p.UID] = true
-		}
-	case c.Shortcut(0, ui.KeyEscape):
-		cv.sel = map[string]bool{}
-	case c.Shortcut(0, ui.KeyBackspace), c.Shortcut(0, ui.KeyDelete):
-		a.deleteSelected(b)
-	case c.Shortcut(ui.Cmd, ui.KeyD):
-		a.duplicateSelected(b)
-	case c.Shortcut(ui.Cmd, ui.KeyC):
-		a.copySelected(b)
-	case c.Shortcut(ui.Cmd, ui.KeyX):
-		a.copySelected(b)
-		a.deleteSelected(b)
-	case c.Shortcut(ui.Cmd, ui.KeyV):
-		a.paste(b)
-	case c.Shortcut(ui.Cmd, ui.KeyL):
-		on := false
-		for _, p := range a.selectedItems(b) {
-			on = on || !p.Locked
-		}
-		a.edit(b, func(q *Placement, _ *Media) { q.Locked = on })
-	case c.Shortcut(ui.Cmd, ui.KeyBracketRight):
-		a.layer(b, 2)
-	case c.Shortcut(ui.Cmd, ui.KeyBracketLeft):
-		a.layer(b, -2)
-	case c.Shortcut(0, ui.KeyBracketRight):
-		a.layer(b, 1)
-	case c.Shortcut(0, ui.KeyBracketLeft):
-		a.layer(b, -1)
-	case c.Shortcut(0, ui.KeyR):
-		a.edit(b, func(q *Placement, _ *Media) { q.Rot = normDeg(q.Rot + 15) })
-	case c.Shortcut(ui.Shift, ui.KeyR):
-		a.edit(b, func(q *Placement, _ *Media) { q.Rot = normDeg(q.Rot - 15) })
-	case c.Shortcut(0, ui.KeyH):
-		a.edit(b, func(q *Placement, _ *Media) { q.Flip = !q.Flip })
-	case c.Shortcut(ui.Shift, ui.Key1):
-		a.flyFit(b, cm, nil)
-	case c.Shortcut(ui.Shift, ui.Key2):
-		a.flyFit(b, cm, cv.sel)
-	case c.Shortcut(ui.Cmd, ui.Key0):
-		cm.zoomAt(1/cm.zoom, sb.W/2, vh/2)
-	case c.Shortcut(ui.Cmd, ui.KeyEqual), c.Shortcut(0, ui.KeyEqual):
-		cm.zoomAt(1.25, sb.W/2, vh/2)
-	case c.Shortcut(ui.Cmd, ui.KeyMinus), c.Shortcut(0, ui.KeyMinus):
-		cm.zoomAt(0.8, sb.W/2, vh/2)
-	// The wall takes the focus as it is clicked, which takes Return.
-	case c.Shortcut(0, ui.KeyEnter), stage.Shortcut(0, ui.KeyEnter):
-		if items := a.selectedItems(b); len(items) > 0 {
-			list := a.boardMedia(b)
-			a.openViewer(list, indexIn(list, items[0].MediaID), false)
-		}
-	}
-	// Arrows nudge what is chosen, Shift by ten.
-	for _, d := range []struct {
-		key    ui.Key
-		dx, dy float32
-	}{{ui.KeyLeft, -1, 0}, {ui.KeyRight, 1, 0}, {ui.KeyUp, 0, -1}, {ui.KeyDown, 0, 1}} {
-		step := float32(1)
-		hit := c.Shortcut(0, d.key)
-		if !hit && c.Shortcut(ui.Shift, d.key) {
-			hit, step = true, 10
-		}
-		if hit && len(cv.sel) > 0 {
-			if !c.ShortcutRepeated() {
-				a.checkpoint(b)
+	ui.Watch(func() bool { return c.KeyDown(ui.KeySpace) && !c.FocusTakesText() }, func(down, was bool) {
+		switch {
+		case down && !was:
+			cv.spaceDown, cv.spacePanned = true, false
+		case !down && was:
+			cv.spaceDown = false
+			if b := a.board(); !cv.spacePanned && a.viewer == nil && a.hasMovingChoice(b) {
+				a.togglePlayback(b, a.movingItems(b))
 			}
-			for _, p := range a.selectedItems(b) {
-				if !p.Locked {
-					p.X += d.dx * step
-					p.Y += d.dy * step
+		}
+		a.dirty()
+	})
+	a.show(func() bool { return a.viewer == nil }, func() {
+		key := func(mods ui.Modifiers, k ui.Key, fn func(b *Board, cm *camera)) {
+			ui.Shortcut(mods, k, func() {
+				b := a.board()
+				cm := a.cams[b.ID]
+				if cm == nil {
+					return
 				}
+				fn(b, cm)
+				a.dirty()
+			})
+		}
+		zoomBy := func(cm *camera, f float32) {
+			sb := cv.stageBounds
+			cm.zoomAt(f, sb.W/2, (sb.H-56)/2)
+		}
+		key(0, ui.KeyP, func(*Board, *camera) { a.run("slideshow") })
+		key(0, ui.KeyK, func(b *Board, _ *camera) { a.togglePlayback(b, a.movingItems(b)) })
+		key(ui.Cmd, ui.KeyZ, func(b *Board, _ *camera) { a.undo(b) })
+		key(ui.Cmd|ui.Shift, ui.KeyZ, func(b *Board, _ *camera) { a.redo(b) })
+		key(ui.Cmd, ui.KeyY, func(b *Board, _ *camera) { a.redo(b) })
+		key(ui.Cmd, ui.KeyA, func(b *Board, _ *camera) {
+			cv.sel = map[string]bool{}
+			for _, p := range b.Items {
+				cv.sel[p.UID] = true
 			}
-			a.store.save()
+		})
+		key(0, ui.KeyEscape, func(*Board, *camera) { cv.sel = map[string]bool{} })
+		key(0, ui.KeyBackspace, func(b *Board, _ *camera) { a.deleteSelected(b) })
+		key(0, ui.KeyDelete, func(b *Board, _ *camera) { a.deleteSelected(b) })
+		key(ui.Cmd, ui.KeyD, func(b *Board, _ *camera) { a.duplicateSelected(b) })
+		key(ui.Cmd, ui.KeyC, func(b *Board, _ *camera) { a.copySelected(b) })
+		key(ui.Cmd, ui.KeyX, func(b *Board, _ *camera) {
+			a.copySelected(b)
+			a.deleteSelected(b)
+		})
+		key(ui.Cmd, ui.KeyV, func(b *Board, _ *camera) { a.paste(b) })
+		key(ui.Cmd, ui.KeyL, func(b *Board, _ *camera) {
+			on := false
+			for _, p := range a.selectedItems(b) {
+				on = on || !p.Locked
+			}
+			a.edit(b, func(q *Placement, _ *Media) { q.Locked = on })
+		})
+		key(ui.Cmd, ui.KeyBracketRight, func(b *Board, _ *camera) { a.layer(b, 2) })
+		key(ui.Cmd, ui.KeyBracketLeft, func(b *Board, _ *camera) { a.layer(b, -2) })
+		key(0, ui.KeyBracketRight, func(b *Board, _ *camera) { a.layer(b, 1) })
+		key(0, ui.KeyBracketLeft, func(b *Board, _ *camera) { a.layer(b, -1) })
+		key(0, ui.KeyR, func(b *Board, _ *camera) { a.edit(b, func(q *Placement, _ *Media) { q.Rot = normDeg(q.Rot + 15) }) })
+		key(ui.Shift, ui.KeyR, func(b *Board, _ *camera) { a.edit(b, func(q *Placement, _ *Media) { q.Rot = normDeg(q.Rot - 15) }) })
+		key(0, ui.KeyH, func(b *Board, _ *camera) { a.edit(b, func(q *Placement, _ *Media) { q.Flip = !q.Flip }) })
+		key(ui.Shift, ui.Key1, func(b *Board, cm *camera) { a.flyFit(b, cm, nil) })
+		key(ui.Shift, ui.Key2, func(b *Board, cm *camera) { a.flyFit(b, cm, cv.sel) })
+		key(ui.Cmd, ui.Key0, func(_ *Board, cm *camera) { zoomBy(cm, 1/cm.zoom) })
+		for _, mods := range []ui.Modifiers{0, ui.Cmd} {
+			key(mods, ui.KeyEqual, func(_ *Board, cm *camera) { zoomBy(cm, 1.25) })
+			key(mods, ui.KeyMinus, func(_ *Board, cm *camera) { zoomBy(cm, 0.8) })
 		}
-	}
-	// Alt and a digit set the frame of what is chosen.
-	for i := range frames {
-		if c.Shortcut(ui.Alt, ui.Key1+ui.Key(i)) {
-			a.edit(b, func(q *Placement, _ *Media) { q.Frame = Frame(i) })
+		key(0, ui.KeyEnter, func(b *Board, _ *camera) {
+			if items := a.selectedItems(b); len(items) > 0 {
+				list := a.boardMedia(b)
+				a.openViewer(list, indexIn(list, items[0].MediaID), false)
+			}
+		})
+		// Arrows nudge what is chosen, Shift by ten.
+		for _, d := range []struct {
+			key    ui.Key
+			dx, dy float32
+		}{{ui.KeyLeft, -1, 0}, {ui.KeyRight, 1, 0}, {ui.KeyUp, 0, -1}, {ui.KeyDown, 0, 1}} {
+			for _, step := range []float32{1, 10} {
+				mods := ui.Modifiers(0)
+				if step > 1 {
+					mods = ui.Shift
+				}
+				key(mods, d.key, func(b *Board, _ *camera) {
+					if len(cv.sel) == 0 {
+						return
+					}
+					if !c.ShortcutRepeated() {
+						a.checkpoint(b)
+					}
+					for _, p := range a.selectedItems(b) {
+						if !p.Locked {
+							p.X += d.dx * step
+							p.Y += d.dy * step
+						}
+					}
+					a.store.save()
+				})
+			}
 		}
-	}
+		// Alt and a digit set the frame of what is chosen.
+		for i := range frames {
+			key(ui.Alt, ui.Key1+ui.Key(i), func(b *Board, _ *camera) {
+				a.edit(b, func(q *Placement, _ *Media) { q.Frame = Frame(i) })
+			})
+		}
+	})
 }
 
 // dropOnCanvas adds dropped files to the library and pins them where they
@@ -1609,37 +1973,58 @@ func (a *app) movingItems(b *Board) map[string]bool {
 // playButton is the button over a video or GIF of a wall that plays and
 // pauses it, shown while the pointer is on the item; a paused item keeps
 // a small mark in its corner.
-func (a *app) playButton(c *ui.Context, b *Board, p *Placement, bx box, cm *camera, inset float32, plays, hovered bool, screenW float32) {
-	white := ui.RGB(255, 255, 255)
-	z := cm.zoom
-	if hovered && screenW > 110 {
-		s := min(46, screenW*0.28) / z
-		picH := bx.H - 2*inset
-		if p.Frame == FramePolaroid {
-			picH = (bx.W - 2*inset) / max(a.itemMedia(p).Aspect(), 0.01)
-		}
-		ic, label := icPause, tip(msg.Pause(), "K")
-		if !plays {
-			ic, label = icPlay, tip(msg.Play(), "K")
-		}
+func (a *app) playButton(id string, item func() *Placement, m *Media, cm *camera, hovered func() bool) {
+	screenW := func() float32 { return item().W * cm.zoom }
+	a.show(func() bool { return hovered() && screenW() > 110 }, func() {
 		// A box, not a button: it takes no focus, which would have Space
 		// press it as well as play the chosen items.
-		btn := ui.Box(c.Key("playpause")).Cursor(ui.CursorPointer).Absolute().Left(bx.W/2-s/2).Top(inset+picH/2-s/2).Size(s, s).
-			Radius(s/2).Center().Background(ui.RGBA(0, 0, 0, 0.42)).Border(1/z, ui.RGBA(255, 255, 255, 0.25)).
-			Label(label).Tooltip(label)
-		if btn.Hovered() {
-			btn.Background(ui.RGBA(0, 0, 0, 0.6))
+		label := a.str(func() string {
+			if a.plays(item()) {
+				return tip(msg.Pause(), "K")
+			}
+			return tip(msg.Play(), "K")
+		})
+		size := func() (float32, float32, float32) {
+			p := item()
+			bx := p.box(m)
+			_, inset, _ := frameLook(p, bx, cm.zoom)
+			sz := min(46, screenW()*0.28) / cm.zoom
+			picH := bx.H - 2*inset
+			if p.Frame == FramePolaroid {
+				picH = (bx.W - 2*inset) / max(m.Aspect(), 0.01)
+			}
+			return sz, bx.W/2 - sz/2, inset + picH/2 - sz/2
 		}
-		btn.Transition(ui.ElementTransition{Colors: true, Enter: &ui.Motion{Opacity: 0, Scale: 0.8}, Exit: &ui.Motion{Opacity: 0, Scale: 0.8},
-			Duration: 140 * time.Millisecond})
-		btn.Children(func() { ui.Icon(c, ic).Size(s*0.42, s*0.42).TextColor(white) })
-		if btn.Clicked() {
-			a.togglePlayback(b, map[string]bool{p.UID: true})
-		}
-		return
-	}
-	if !plays && screenW > 90 {
-		ui.Icon(c, icPlay).Size(12/z, 12/z).TextColor(ui.RGBA(255, 255, 255, 0.9)).
-			Absolute().Top(inset + 8/z).Left(inset + 8/z).PassThrough()
-	}
+		ui.Box().Label(label).Tooltip(label).
+			Style(s.Cursor(s.CursorPointer), s.Align(s.Center), s.Justify(s.Center),
+				s.Background(s.RGBA(0, 0, 0, 0.42)), s.BorderColor(s.RGBA(255, 255, 255, 0.25)),
+				s.Hover(s.Background(s.RGBA(0, 0, 0, 0.6))),
+				s.Enter(s.Opacity(0), s.Scale(0.8)), s.Exit(s.Opacity(0), s.Scale(0.8)),
+				ui.Animate(&ui.Transition{Colors: true, Opacity: true, Pose: true, Animation: ui.Animation{Duration: 140 * time.Millisecond}}),
+				a.dyn(func() s.Attr {
+					sz, x, y := size()
+					return s.Of(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(sz), s.Height(sz), s.Radius(sz/2), s.BorderWidth(1/cm.zoom))
+				})).
+			OnClick(a.do(func() { a.togglePlayback(a.boardOf(id), map[string]bool{item().UID: true}) })).
+			Children(func() {
+				ui.Icon(func() *ui.SVG {
+					a.r()
+					if a.plays(item()) {
+						return icPause
+					}
+					return icPlay
+				}).Style(s.TextColor(white), a.dyn(func() s.Attr {
+					sz, _, _ := size()
+					return s.Of(s.Width(sz*0.42), s.Height(sz*0.42))
+				}))
+			})
+	})
+	a.show(func() bool { return !(hovered() && screenW() > 110) && !a.plays(item()) && screenW() > 90 }, func() {
+		ui.Icon(icPlay).PassThrough(true).Style(s.TextColor(s.RGBA(255, 255, 255, 0.9)), a.dyn(func() s.Attr {
+			p := item()
+			_, inset, _ := frameLook(p, p.box(m), cm.zoom)
+			z := cm.zoom
+			return s.Of(s.Width(12/z), s.Height(12/z), s.Position(s.Absolute), s.Top(inset+8/z), s.Left(inset+8/z))
+		}))
+	})
 }

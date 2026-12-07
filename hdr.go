@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -81,9 +82,11 @@ func (a *app) hdrView() av.Player {
 		a.hdrPlayer, a.hdrPlayerErr = av.NewPlayer()
 		if a.hdrPlayer != nil {
 			a.hdrPlayer.OnChange(func() {
-				if a.win != nil {
-					a.win.Invalidate()
-				}
+				a.onMain(func() {
+					if a.viewer != nil {
+						a.viewer.refreshHDR()
+					}
+				})
 			})
 		}
 	}
@@ -111,7 +114,7 @@ func (a *app) photoIsHDR(m *Media) bool {
 		path := m.Path
 		go func() {
 			hdr := avTools.PhotoIsHDR(path)
-			a.win.Update(func() {
+			a.post(func() {
 				a.hdrPhotos[m.ID] = map[bool]int8{true: hdrYes, false: hdrNo}[hdr]
 			})
 		}()
@@ -126,3 +129,143 @@ const (
 	hdrNo
 	hdrYes
 )
+
+// maxWallHDR is how many HDR videos of the walls play in the system's
+// player at once; more play the tone mapped copy, in standard range.
+const maxWallHDR = 8
+
+// wallHDR is the system's player of an HDR video on a wall, in a view of
+// its own that native UI shows in the item, under what paints after it:
+// as bright as the screen allows, where native UI draws in standard range.
+// Its state is read once a frame.
+type wallHDR struct {
+	view    av.Player
+	st      av.PlayerState
+	changes io.Closer
+	// What it was last told, so a frame tells only what changed.
+	playing, muted bool
+	turn           [3]float64
+	used           int64 // the frame that last asked for it
+	usedAt         time.Time
+	failed         bool
+}
+
+// wallPlayer returns the system's player of HDR video m under key, made
+// as the item first asks, muted and looping, or nil without the native
+// module, past maxWallHDR, or when it failed: then the item plays the tone
+// mapped copy.
+func (a *app) wallPlayer(key string, m *Media) *wallHDR {
+	if avTools == nil || m.Kind != KindVideo || !m.HDR {
+		return nil
+	}
+	w := a.wallHDR[key]
+	if w == nil {
+		if a.liveWallHDR() >= maxWallHDR {
+			return nil
+		}
+		view, err := av.NewPlayer()
+		if err != nil {
+			return nil
+		}
+		w = &wallHDR{view: view, muted: true}
+		w.changes = view.OnChange(func() {
+			a.onMain(func() {
+				// The item looks again as a frame first shows, or as it
+				// fails; playing on, it needs nothing of the window.
+				st := w.view.State()
+				if st.Shown != w.st.Shown || st.Error != w.st.Error {
+					a.dirty()
+				}
+			})
+		})
+		view.SetMuted(true)
+		view.SetLoop(true)
+		view.Load(m.Path)
+		a.wallHDR[key] = w
+	}
+	w.used, w.usedAt = a.play.frame, time.Now()
+	a.play.asked = true
+	if w.failed {
+		return nil
+	}
+	w.st = w.view.State()
+	if w.st.Error != "" {
+		w.failed = true
+		w.view.Load("")
+		return nil
+	}
+	return w
+}
+
+// liveWallHDR counts the wall's players that did not fail.
+func (a *app) liveWallHDR() int {
+	n := 0
+	for _, w := range a.wallHDR {
+		if !w.failed {
+			n++
+		}
+	}
+	return n
+}
+
+// setPlaying plays or pauses the video.
+func (w *wallHDR) setPlaying(on bool) {
+	if on == w.playing {
+		return
+	}
+	w.playing = on
+	if on {
+		w.view.Play()
+	} else {
+		w.view.Pause()
+	}
+}
+
+// setMuted mutes the video or lets it be heard.
+func (w *wallHDR) setMuted(on bool) {
+	if on != w.muted {
+		w.muted = on
+		w.view.SetMuted(on)
+	}
+}
+
+// setTurn turns and mirrors the video as its item, of aspect width over
+// height.
+func (w *wallHDR) setTurn(degrees float64, flip bool, aspect float64) {
+	t := [3]float64{degrees, float64(b2f(flip, 1, 0)), aspect}
+	if t != w.turn {
+		w.turn = t
+		w.view.SetTurn(degrees, flip, aspect)
+	}
+}
+
+// sweepWallHDR closes the wall's players no frame asked for lately, and
+// returns whether some wait to close, for the view to look again.
+func (a *app) sweepWallHDR() bool {
+	waiting := false
+	for key, w := range a.wallHDR {
+		if w.used == a.play.frame {
+			continue
+		}
+		if time.Since(w.usedAt) < 600*time.Millisecond {
+			waiting = true
+			continue
+		}
+		w.close()
+		delete(a.wallHDR, key)
+	}
+	return waiting
+}
+
+// closeWallHDR closes every player of the walls.
+func (a *app) closeWallHDR() {
+	for key, w := range a.wallHDR {
+		w.close()
+		delete(a.wallHDR, key)
+	}
+}
+
+func (w *wallHDR) close() {
+	w.changes.Close()
+	w.view.Close()
+}

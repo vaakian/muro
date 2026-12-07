@@ -55,9 +55,7 @@ func main() {
 		// The menus say their items in the language shown.
 		app.OnLocaleChanged(func(string) {
 			app.SetMenu(a.menu())
-			if a.win != nil {
-				a.win.Update(func() {})
-			}
+			a.post(func() {})
 		})
 		a.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:           "Muro",
@@ -71,7 +69,7 @@ func main() {
 			BackgroundColor: "#0c0c0e",
 			Content:         ui.View(a.view),
 		})
-		pics.start(a.win)
+		pics.start(a.post)
 		a.rescan()
 		if len(args) > 0 {
 			a.addPaths(args)
@@ -79,6 +77,7 @@ func main() {
 	})
 	app.OnWillQuit(func(*mygo.QuitEvent) {
 		a.play.closeAll()
+		a.closeWallHDR()
 		if a.viewer != nil {
 			a.viewer.close()
 		}
@@ -92,14 +91,14 @@ func main() {
 // menu is the application's menu bar, in the language the app shows.
 func (a *app) menu() *mygo.Menu {
 	do := func(id string) func(*mygo.MenuItem, *mygo.Window) {
-		return func(*mygo.MenuItem, *mygo.Window) { a.win.Update(func() { a.run(id) }) }
+		return func(*mygo.MenuItem, *mygo.Window) { a.post(func() { a.run(id) }) }
 	}
 	chosen := mygo.App.ChosenLocale()
 	langs := []*mygo.MenuItem{{Label: msg.LanguageSystem(), Type: mygo.MenuItemRadio, Checked: chosen == "",
-		Click: func(*mygo.MenuItem, *mygo.Window) { a.win.Update(func() { a.chooseLocale("") }) }}}
+		Click: func(*mygo.MenuItem, *mygo.Window) { a.post(func() { a.chooseLocale("") }) }}}
 	for _, t := range msg.Catalog.Languages() {
 		langs = append(langs, &mygo.MenuItem{Label: i18n.Autonym(t), Type: mygo.MenuItemRadio, Checked: chosen == t,
-			Click: func(*mygo.MenuItem, *mygo.Window) { a.win.Update(func() { a.chooseLocale(t) }) }})
+			Click: func(*mygo.MenuItem, *mygo.Window) { a.post(func() { a.chooseLocale(t) }) }})
 	}
 	return mygo.NewMenu([]*mygo.MenuItem{
 		{Label: "Muro", Submenu: []*mygo.MenuItem{
@@ -149,7 +148,7 @@ func (a *app) menu() *mygo.Menu {
 			{Label: msg.CmdToggleTheme(), Click: do("theme")},
 			{Label: msg.Language(), Submenu: langs},
 			{Label: msg.CommandPalette(), Click: func(*mygo.MenuItem, *mygo.Window) {
-				a.win.Update(func() { a.palette.Open = true })
+				a.post(func() { a.palette.Open.Set(true) })
 			}},
 			mygo.Separator(),
 			{Role: mygo.RoleToggleFullScreen},

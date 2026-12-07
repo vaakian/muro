@@ -2,7 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	msg "github.com/vaakian/muro/locales"
+	"github.com/vaakian/muro/modules/av"
 )
 
 func aspects(n int) []float32 {
@@ -164,8 +168,9 @@ func TestView(t *testing.T) {
 	if !ok {
 		t.Fatalf("no tile; texts %q", tt.Texts())
 	}
-	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
-	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	at := ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
+	tt.ClickAt(at)
+	tt.ClickCount(at, 2)
 	tt.Frame()
 	if len(b.Items) != 1 || !a.cv.sel[b.Items[0].UID] {
 		t.Fatalf("items %+v", b.Items)
@@ -180,16 +185,16 @@ func TestView(t *testing.T) {
 	sb := a.cv.stageBounds
 	bx := p.box(a.itemMedia(p))
 	cx, cy := sb.X+bx.cx()*cm.zoom+cm.tx, sb.Y+bx.cy()*cm.zoom+cm.ty
-	tt.Press(cx, cy)
+	tt.Press(ui.Point{X: cx, Y: cy}, 0)
 	tt.Frame()
 	for i := 1; i <= 10; i++ {
-		tt.Move(cx+float32(i)*10, cy)
+		tt.MoveTo(ui.Point{X: cx + float32(i)*10, Y: cy})
 		tt.Frame()
 		if a.cv.marquee != nil {
 			t.Fatal("dragging an item started a marquee")
 		}
 	}
-	tt.Release(cx+100, cy)
+	tt.Release(ui.Point{X: cx + 100, Y: cy})
 	tt.Frame()
 	zoom := a.cams[b.ID].zoom
 	if d := b.Items[0].X - x0; d < 100/zoom-2 || d > 100/zoom+2 {
@@ -222,6 +227,7 @@ func TestView(t *testing.T) {
 
 	// Delete removes it; undo brings it back.
 	a.cv.sel = map[string]bool{b.Items[0].UID: true}
+	a.dirty()
 	tt.Key(0, ui.KeyBackspace)
 	tt.Frame()
 	if len(b.Items) != 0 {
@@ -235,9 +241,17 @@ func TestView(t *testing.T) {
 
 	// A new wall becomes the one shown.
 	nb := a.newBoard("Moodboard")
+	a.dirty()
 	tt.Frame()
 	if a.board() != nb || !tt.HasText("Moodboard") {
 		t.Fatalf("texts %q", tt.Texts())
+	}
+	// Every signal is read in a binding, and every effect follows one.
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("signals read outside bindings: %q", u)
+	}
+	if e := tt.StaticEffects(); len(e) > 0 {
+		t.Errorf("effects that follow no signal: %q", e)
 	}
 	_ = time.Second
 }
@@ -317,7 +331,7 @@ func TestResizeKeepsAnchor(t *testing.T) {
 			// Pull the corner out along the diagonal.
 			far := corners(bx)[corner]
 			w := ui.Point{X: anchor.X + (far.X-anchor.X)*1.5, Y: anchor.Y + (far.Y-anchor.Y)*1.5}
-			a.updateResize(nil, b, w)
+			a.updateResize(b, w)
 			nb := p.box(m)
 			got := corners(nb)[(corner+2)%4]
 			if abs(got.X-anchor.X) > 0.01 || abs(got.Y-anchor.Y) > 0.01 {
@@ -345,16 +359,16 @@ func TestFastHandles(t *testing.T) {
 	screen := func(q ui.Point) (float32, float32) { return sb.X + q.X*cm.zoom + cm.tx, sb.Y + q.Y*cm.zoom + cm.ty }
 	w0 := p.W
 	x, y := screen(corners(p.box(a.itemMedia(p)))[2])
-	tt.Press(x, y)
+	tt.Press(ui.Point{X: x, Y: y}, 0)
 	tt.Frame()
-	tt.Move(x+250, y+250) // far off the handle in one move
+	tt.MoveTo(ui.Point{X: x + 250, Y: y + 250}) // far off the handle in one move
 	tt.Frame()
-	tt.Move(x+300, y+300)
+	tt.MoveTo(ui.Point{X: x + 300, Y: y + 300})
 	tt.Frame()
 	if a.cv.resize == nil {
 		t.Fatal("the resize let go as the pointer left the handle")
 	}
-	tt.Release(x+300, y+300)
+	tt.Release(ui.Point{X: x + 300, Y: y + 300})
 	tt.Frame()
 	if p.W < w0+250/cm.zoom {
 		t.Fatalf("width %v from %v", p.W, w0)
@@ -363,13 +377,13 @@ func TestFastHandles(t *testing.T) {
 	// Drag the item fast, then let go: no glide after.
 	bx := p.box(a.itemMedia(p))
 	x, y = screen(ui.Point{X: bx.cx(), Y: bx.cy()})
-	tt.Press(x, y)
+	tt.Press(ui.Point{X: x, Y: y}, 0)
 	tt.Frame()
-	tt.Move(x+200, y)
+	tt.MoveTo(ui.Point{X: x + 200, Y: y})
 	tt.Frame()
-	tt.Move(x+400, y+40)
+	tt.MoveTo(ui.Point{X: x + 400, Y: y + 40})
 	tt.Frame()
-	tt.Release(x+400, y+40)
+	tt.Release(ui.Point{X: x + 400, Y: y + 40})
 	tt.Frame()
 	if a.cv.drag != nil {
 		t.Fatal("the drag did not end")
@@ -390,23 +404,25 @@ func TestDragFollowsPointer(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 	a.cv.animUntil = time.Time{}
+	a.dirty()
+	tt.Frame()
 	name := a.itemMedia(&b.Items[0]).Name
 	r0, ok := tt.Find(name)
 	if !ok {
 		t.Fatalf("no item; texts %q", tt.Texts())
 	}
 	x, y := r0.X+r0.W/2, r0.Y+r0.H/2
-	tt.Press(x, y)
+	tt.Press(ui.Point{X: x, Y: y}, 0)
 	tt.Frame()
 	for i, d := range []float32{40, 260, 270, 600, 20} {
-		tt.Move(x+d, y+d/3)
+		tt.MoveTo(ui.Point{X: x + d, Y: y + d/3})
 		tt.Frame()
 		r, _ := tt.Find(name)
 		if abs(r.X-(r0.X+d)) > 1.5 || abs(r.Y-(r0.Y+d/3)) > 1.5 {
 			t.Fatalf("step %d: drawn at %v,%v, want %v,%v", i, r.X, r.Y, r0.X+d, r0.Y+d/3)
 		}
 	}
-	tt.Release(x+20, y+20.0/3)
+	tt.Release(ui.Point{X: x + 20, Y: y + 20.0/3})
 	tt.Frame()
 	r, _ := tt.Find(name)
 	if abs(r.X-(r0.X+20)) > 1.5 {
@@ -437,12 +453,13 @@ func TestRailAndSettings(t *testing.T) {
 	tt.Key(ui.Cmd, ui.KeyComma)
 	tt.Advance(time.Second)
 	tt.Frame()
-	if !a.prefs || !tt.HasText("Appearance") || !tt.HasText("Language") {
+	if !a.prefs.Peek() || !tt.HasText("Appearance") || !tt.HasText("Language") {
 		t.Fatalf("no settings; texts %q", tt.Texts())
 	}
 	// Wall keys stay with the sheet.
 	b := a.board()
 	a.place(b, []string{found[0].ID}, ui.Point{})
+	a.dirty()
 	tt.Key(0, ui.KeyBackspace)
 	if len(b.Items) != 1 {
 		t.Fatalf("Delete reached the wall under Settings")
@@ -472,7 +489,7 @@ func TestRailAndSettings(t *testing.T) {
 	}
 	tt.Advance(time.Second)
 	tt.Frame()
-	if a.prefs {
+	if a.prefs.Peek() {
 		t.Fatal("Settings still open")
 	}
 }
@@ -586,6 +603,7 @@ func TestWallPlayback(t *testing.T) {
 	b := a.board()
 	a.place(b, []string{"vid"}, ui.Point{})
 	a.cv.sel = map[string]bool{}
+	a.dirty()
 	tt.Advance(time.Second)
 	tt.Frame()
 	p := &b.Items[0]
@@ -596,7 +614,7 @@ func TestWallPlayback(t *testing.T) {
 	cm, sb := a.cams[b.ID], a.cv.stageBounds
 	bx := p.box(a.itemMedia(p))
 	x, y := sb.X+(bx.X+bx.W/2)*cm.zoom+cm.tx, sb.Y+(bx.Y+bx.H/2)*cm.zoom+cm.ty
-	tt.Move(x, y)
+	tt.MoveTo(ui.Point{X: x, Y: y})
 	tt.Frame()
 	if err := tt.Click("Pause (K)"); err != nil {
 		t.Fatalf("%v; texts %q", err, tt.Texts())
@@ -610,9 +628,10 @@ func TestWallPlayback(t *testing.T) {
 	}
 	// A tap of Space plays and pauses what is chosen.
 	a.cv.sel = map[string]bool{p.UID: true}
-	tt.KeyDown(ui.KeySpace)
+	a.dirty()
+	tt.KeyPress(0, ui.KeySpace)
 	tt.Frame()
-	tt.KeyUp(ui.KeySpace)
+	tt.KeyRelease(0, ui.KeySpace)
 	tt.Frame()
 	if a.plays(p) {
 		t.Fatalf("Space didn't pause it; sel %v down %v panned %v", a.cv.sel, a.cv.spaceDown, a.cv.spacePanned)
@@ -622,5 +641,200 @@ func TestWallPlayback(t *testing.T) {
 	a.wallVideosChanged()
 	if a.plays(p) || p.Play != PlayDefault {
 		t.Fatalf("setting: play %d", p.Play)
+	}
+}
+
+// fakePlayer stands for the system's player, counting what it is told.
+type fakePlayer struct {
+	plays, pauses, turns, mutes int
+	closed                      bool
+}
+
+func (f *fakePlayer) NativeView() uintptr            { return 0 }
+func (f *fakePlayer) Close() error                   { f.closed = true; return nil }
+func (f *fakePlayer) Load(string)                    {}
+func (f *fakePlayer) Play()                          { f.plays++ }
+func (f *fakePlayer) Pause()                         { f.pauses++ }
+func (f *fakePlayer) Seek(time.Duration)             {}
+func (f *fakePlayer) SetRate(float64)                {}
+func (f *fakePlayer) SetVolume(float64)              {}
+func (f *fakePlayer) SetMuted(bool)                  { f.mutes++ }
+func (f *fakePlayer) SetLoop(bool)                   {}
+func (f *fakePlayer) SetTurn(float64, bool, float64) { f.turns++ }
+func (f *fakePlayer) State() av.PlayerState          { return av.PlayerState{} }
+func (f *fakePlayer) OnChange(func()) io.Closer      { return nopCloser{} }
+
+type nopCloser struct{}
+
+func (nopCloser) Close() error { return nil }
+
+// A wall's HDR player is told only what changed, and closes once no frame
+// asks for it.
+func TestWallHDRPlayer(t *testing.T) {
+	a, _ := newTestApp(t)
+	f := &fakePlayer{}
+	w := &wallHDR{view: f, changes: nopCloser{}, muted: true}
+	a.wallHDR["w:x"] = w
+	for range 3 {
+		w.setPlaying(true)
+		w.setMuted(true)
+		w.setTurn(30, true, 1.5)
+	}
+	if f.plays != 1 || f.mutes != 0 || f.turns != 1 {
+		t.Fatalf("told again: %+v", f)
+	}
+	w.setPlaying(false)
+	w.setTurn(30, false, 1.5)
+	if f.pauses != 1 || f.turns != 2 {
+		t.Fatalf("changes untold: %+v", f)
+	}
+	w.used, w.usedAt = a.play.frame, time.Now()
+	a.play.asked = true
+	a.play.tick()
+	if !a.sweepWallHDR() || f.closed {
+		t.Fatal("closed at once")
+	}
+	w.usedAt = time.Now().Add(-time.Second)
+	a.sweepWallHDR()
+	if !f.closed || len(a.wallHDR) != 0 {
+		t.Fatal("not closed")
+	}
+}
+
+// fakeTools stands for the native module, which finds nothing.
+type fakeTools struct{}
+
+func (fakeTools) VideoIsHDR(context.Context, string) (bool, error) { return false, nil }
+func (fakeTools) PhotoIsHDR(string) bool                           { return false }
+func (fakeTools) Poster(context.Context, string, time.Duration, int) ([]byte, error) {
+	return nil, errors.New("no poster")
+}
+func (fakeTools) ToneMap(context.Context, string, string, int) error { return errors.New("no copy") }
+
+// HDR items on a wall, huge and far out, play in the system's view and
+// still choose and move as any item, from one to the other and back.
+func TestWallHDRSelect(t *testing.T) {
+	avTools = fakeTools{}
+	t.Cleanup(func() { avTools = nil })
+	a, found := newTestApp(t)
+	var all []*Media
+	for _, id := range []string{"hdr1", "hdr2"} {
+		v := *found[0]
+		v.ID, v.Name, v.Kind, v.HDR, v.Path = id, id+".mov", KindVideo, true, filepath.Join(filepath.Dir(v.Path), id+".mov")
+		all = append(all, &v)
+	}
+	a.lib.merge(filepath.Dir(found[0].Path), append(found, all...))
+	b := a.board()
+	a.place(b, []string{"hdr1", "hdr2"}, ui.Point{})
+	views := map[string]*fakePlayer{}
+	for i := range b.Items {
+		p := &b.Items[i]
+		p.X, p.Y, p.W, p.Rot = float32(i)*4000, 0, 3700, float32(i)*-60
+		views[p.UID] = &fakePlayer{}
+		a.wallHDR["w:"+p.UID] = &wallHDR{view: views[p.UID], changes: nopCloser{}, muted: true}
+	}
+	tt := ui.NewTester(a.view, 1400, 900)
+	tt.Frame()
+	tt.Frame()
+	a.cv.animUntil = time.Time{}
+	a.dirty()
+	tt.Frame()
+	cm, sb := a.cams[b.ID], a.cv.stageBounds
+	if cm.zoom > 0.2 {
+		t.Fatalf("zoom %v: not far out", cm.zoom)
+	}
+	center := func(uid string) ui.Point {
+		p := a.placement(b, uid)
+		bx := p.box(a.itemMedia(p))
+		return ui.Point{X: sb.X + bx.cx()*cm.zoom + cm.tx, Y: sb.Y + bx.cy()*cm.zoom + cm.ty}
+	}
+	u1, u2 := b.Items[0].UID, b.Items[1].UID
+	for i, uid := range []string{u1, u2, u1, u2, u1} {
+		tt.ClickAt(center(uid))
+		tt.Frame()
+		if len(a.cv.sel) != 1 || !a.cv.sel[uid] {
+			t.Fatalf("click %d: chose %v, want %s", i, a.cv.sel, uid)
+		}
+	}
+	for _, uid := range []string{u2, u1} {
+		c := center(uid)
+		x0 := a.placement(b, uid).X
+		tt.Press(c, 0)
+		tt.Frame()
+		tt.MoveTo(ui.Point{X: c.X + 60, Y: c.Y})
+		tt.Frame()
+		tt.Release(ui.Point{X: c.X + 60, Y: c.Y})
+		tt.Frame()
+		if dx := a.placement(b, uid).X - x0; abs(dx-60/cm.zoom) > 1/cm.zoom {
+			t.Fatalf("dragged %s by %v, want %v", uid, dx, 60/cm.zoom)
+		}
+	}
+	for uid, f := range views {
+		if f.plays == 0 || f.turns == 0 {
+			t.Fatalf("%s: the system's player was not told to play and turn: %+v", uid, f)
+		}
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
+	}
+}
+
+// Without the native module, an HDR video on a wall plays the tone mapped
+// copy in native UI's player.
+func TestWallHDRFallback(t *testing.T) {
+	a, found := newTestApp(t)
+	v := *found[0]
+	v.ID, v.Name, v.Kind, v.HDR, v.Path = "hdr", "hdr.mov", KindVideo, true, filepath.Join(filepath.Dir(v.Path), "hdr.mov")
+	a.lib.merge(filepath.Dir(v.Path), append(found, &v))
+	tt := ui.NewTester(a.view, 1400, 900)
+	tt.Frame()
+	b := a.board()
+	a.place(b, []string{"hdr"}, ui.Point{})
+	a.dirty()
+	tt.Frame()
+	if len(a.wallHDR) != 0 {
+		t.Fatal("a system player without the module")
+	}
+	if _, ok := a.play.entries["w:"+b.Items[0].UID]; !ok {
+		t.Fatal("no fallback player")
+	}
+}
+
+// The viewer steps with the arrows, zooms, and goes on by itself in a
+// slideshow.
+func TestViewer(t *testing.T) {
+	a, found := newTestApp(t)
+	tt := ui.NewTester(a.view, 1400, 900)
+	tt.Frame()
+	a.openViewer(found, 0, false)
+	a.dirty()
+	tt.Advance(300 * time.Millisecond)
+	if !tt.HasText(found[0].Name) || !tt.HasText("1 of 4") {
+		t.Fatalf("texts %q", tt.Texts())
+	}
+	v := a.viewer
+	tt.Key(0, ui.KeyRight)
+	if v.idx != 1 || !tt.HasText("2 of 4") {
+		t.Fatalf("Right: at %d; texts %q", v.idx, tt.Texts())
+	}
+	tt.Key(0, ui.KeyEqual)
+	if v.zoom <= 1 {
+		t.Fatal("= did not zoom")
+	}
+	tt.Key(0, ui.Key0)
+	tt.Key(0, ui.KeyS)
+	if !v.slideshow {
+		t.Fatal("S did not start the slideshow")
+	}
+	tt.Advance(time.Duration(a.set().Interval*float64(time.Second)) + 100*time.Millisecond)
+	if v.idx != 2 {
+		t.Fatalf("the slideshow is at %d", v.idx)
+	}
+	tt.Key(0, ui.KeyEscape)
+	if a.viewer != nil {
+		t.Fatal("Escape did not close the viewer")
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("signals read outside bindings: %q", u)
 	}
 }

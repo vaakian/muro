@@ -39,7 +39,13 @@ func (s source) id() string { return fmt.Sprintf("%d:%s", s.kind, s.key) }
 
 // app is the state of the window.
 type app struct {
-	win   *mygo.Window
+	win *mygo.Window
+	// c is the window's context, once its view is made.
+	c *ui.Context
+	// rev counts the changes of the state (react.go).
+	rev      *ui.Signal[int]
+	sweeping bool
+
 	store *Store
 	lib   *Library
 	pics  *Pictures
@@ -61,12 +67,17 @@ type app struct {
 	layoutKey string
 	wallW     float32
 	wallH     float32
-	scroll    ui.ScrollState
+	scroll    *ui.ScrollState
 	scrollFor string // the source the scroll offset is of
 
 	selection map[string]bool
 	anchor    int // where Shift-click selects from
 	hoverID   string
+	// itemIndex finds the media in items by their IDs, for the layout.
+	itemIndex map[string]int
+	// onWallOf is the media on the wall shown, as of revision onWallAt.
+	onWallAt int
+	onWallOf map[string]bool
 
 	viewer *viewer
 
@@ -74,15 +85,16 @@ type app struct {
 	cams      map[string]*camera
 	cv        *canvas
 	renaming  string // the board being renamed in the sidebar
-	draftName string
+	draftName *ui.Signal[string]
 
-	palette  command.State
-	settings bool
+	palette *command.State
+	// settings is whether the popover of options is open.
+	settings *ui.Signal[bool]
 	// prefs is whether the Settings sheet is open, and prefsTab its page.
-	prefs    bool
+	prefs    *ui.Signal[bool]
 	prefsTab int
-	// sysDark is whether the system looks dark, as of the last frame.
-	sysDark bool
+	// query is the drawer's search, as typed.
+	queryIn *ui.Signal[string]
 	// lang is the language chosen in Settings, "" for the system's, and
 	// setLocale shows another; nil in tests.
 	lang      string
@@ -96,20 +108,30 @@ type app struct {
 	hdrPhoto     av.Photo
 	hdrPhotoErr  error
 	hdrPhotos    map[string]int8
+	// wallHDR are the system's players of HDR videos on walls.
+	wallHDR map[string]*wallHDR
 	// version is the app's version, for About.
-	version  string
-	sortOpen bool
-	search   ui.Handle
+	version string
+	search  ui.Element
+	// countsOf are the counts of the library as of revision countsAt.
+	countsAt int
+	countsOf sourceCounts
 
-	dropHover    bool
+	// dropOn is the sidebar row media are dragged over.
+	dropOn       string
 	pendingToast []string
-	frame        int64
-	scanNote     string
 	lastScan     time.Time
 }
 
 func newApp(store *Store, lib *Library, pics *Pictures) *app {
 	return &app{
+		rev:       ui.NewSignal(0),
+		scroll:    ui.NewScrollState(),
+		draftName: ui.NewSignal(""),
+		settings:  ui.NewSignal(false),
+		prefs:     ui.NewSignal(false),
+		queryIn:   ui.NewSignal(""),
+		palette:   command.NewState(),
 		store:     store,
 		lib:       lib,
 		pics:      pics,
@@ -118,9 +140,9 @@ func newApp(store *Store, lib *Library, pics *Pictures) *app {
 		cams:      map[string]*camera{},
 		cv:        newCanvas(),
 		shuffle:   rand.Uint64(),
-		palette:   command.State{Label: msg.Commands(), Placeholder: msg.CommandsPlaceholder()},
 		cacheSize: -1,
 		hdrPhotos: map[string]int8{},
+		wallHDR:   map[string]*wallHDR{},
 		version:   "dev",
 	}
 }
@@ -252,8 +274,14 @@ func (a *app) goTo(s source) {
 	}
 	a.src = s
 	a.selection = map[string]bool{}
-	a.scroll.Y = 0
-	a.query = ""
+	a.scroll.ScrollTo(0, 0)
+	a.setQuery("")
+}
+
+// setQuery searches the drawer for q.
+func (a *app) setQuery(q string) {
+	a.query = q
+	a.queryIn.Set(q)
 }
 
 func (a *app) title() (string, *ui.SVG) {
@@ -270,23 +298,34 @@ func (a *app) title() (string, *ui.SVG) {
 	return msg.SourceAll(), icAll
 }
 
-// counts of the library's sidebar entries.
-func (a *app) counts() (all, photos, videos, favs int, roots map[string]int) {
-	roots = map[string]int{}
+// sourceCounts are the counts of the library's sidebar entries.
+type sourceCounts struct {
+	all, photos, videos, favs int
+	roots                     map[string]int
+}
+
+// counts counts the library's sidebar entries, once per change of the
+// state.
+func (a *app) counts() sourceCounts {
+	if a.countsAt == a.rev.Peek() && a.countsOf.roots != nil {
+		return a.countsOf
+	}
+	n := sourceCounts{roots: map[string]int{}}
 	for _, m := range a.lib.order {
-		all++
+		n.all++
 		if m.Kind == KindVideo || m.Kind == KindAnimated {
-			videos++
+			n.videos++
 		}
 		if m.Kind != KindVideo {
-			photos++
+			n.photos++
 		}
 		if a.store.Favorites[m.ID] {
-			favs++
+			n.favs++
 		}
-		roots[m.Root]++
+		n.roots[m.Root]++
 	}
-	return
+	a.countsAt, a.countsOf = a.rev.Peek(), n
+	return n
 }
 
 // ---- Actions ----
@@ -339,12 +378,12 @@ func (a *app) scanRoot(root string, after func()) {
 	}
 	a.lib.scanning++
 	go scan(root, known, func(batch []*Media) {
-		a.win.Update(func() {
+		a.post(func() {
 			a.lib.add(batch)
 			a.lib.scanned += len(batch)
 		})
 	}, func(all []*Media) {
-		a.win.Update(func() {
+		a.post(func() {
 			a.lib.merge(root, all)
 			a.lib.scanning--
 			if a.lib.scanning == 0 {
@@ -370,7 +409,7 @@ func (a *app) scanFiles(files []string, done func([]*Media)) {
 				found = append(found, m)
 			}
 		}
-		a.win.Update(func() {
+		a.post(func() {
 			a.lib.add(found)
 			a.lib.saveIndex()
 			if done != nil {
@@ -411,7 +450,7 @@ func (a *app) chooseFolders() {
 		if err != nil || len(paths) == 0 {
 			return
 		}
-		a.win.Update(func() { a.addPaths(paths) })
+		a.post(func() { a.addPaths(paths) })
 	}()
 }
 
@@ -430,7 +469,7 @@ func (a *app) chooseFiles() {
 		if err != nil || len(paths) == 0 {
 			return
 		}
-		a.win.Update(func() { a.addPaths(paths) })
+		a.post(func() { a.addPaths(paths) })
 	}()
 }
 
@@ -507,11 +546,13 @@ func (a *app) openViewer(list []*Media, idx int, slideshow bool) {
 	if len(list) == 0 {
 		return
 	}
-	a.viewer = newViewer(list, clamp(idx, 0, len(list)-1))
-	a.viewer.slideshow = slideshow
+	v := newViewer(a, list, clamp(idx, 0, len(list)-1))
+	v.slideshow = slideshow
 	if slideshow {
-		a.viewer.chromeUntil = time.Time{}
+		v.chromeUntil = time.Time{}
 	}
+	a.viewer = v
+	v.ensurePlayer()
 }
 
 func (a *app) closeViewer() {
@@ -522,8 +563,14 @@ func (a *app) closeViewer() {
 	a.viewer = nil
 }
 
-// toast shows a short message as the view builds next.
-func (a *app) toast(msg string) { a.pendingToast = append(a.pendingToast, msg) }
+// toast shows a short message.
+func (a *app) toast(msg string) {
+	if a.c == nil {
+		a.pendingToast = append(a.pendingToast, msg)
+		return
+	}
+	a.c.Toast(msg)
+}
 
 func (a *app) reveal(m *Media) { go mygo.Shell.ShowItemInFolder(m.Path) }
 

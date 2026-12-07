@@ -119,6 +119,11 @@ final class PlayerView: NSView, Player {
     private let playerLayer = AVPlayerLayer()
     private var loop = false
     private var ended = false
+    // The turn SetTurn gives: degrees clockwise, mirrored, and the aspect
+    // of the turned box, 0 for none.
+    private var degrees = 0.0
+    private var flip = false
+    private var aspect = 0.0
     private var observers: [NSKeyValueObservation] = []
     private var itemStatus: NSKeyValueObservation?
     private var endToken: NSObjectProtocol?
@@ -138,6 +143,9 @@ final class PlayerView: NSView, Player {
         observers.append(player.observe(\.timeControlStatus) { [weak self] _, _ in
             Task { @MainActor in self?.changed() }
         })
+        observers.append(playerLayer.observe(\.isReadyForDisplay) { [weak self] _, _ in
+            Task { @MainActor in self?.changed() }
+        })
         timeToken = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.changed() }
         }
@@ -147,10 +155,79 @@ final class PlayerView: NSView, Player {
 
     override func layout() {
         super.layout()
+        place()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        place()
+    }
+
+    // The window places the view in a pane of its own: the pane's frame is
+    // the box the item covers on screen, its bounds the item's size before
+    // it is zoomed and turned, so that the view is scaled, and unevenly
+    // while the item turns. The video is placed again as they change.
+    private var paneTokens: [NSObjectProtocol] = []
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        for t in paneTokens { NotificationCenter.default.removeObserver(t) }
+        paneTokens.removeAll()
+        guard let pane = superview else { return }
+        pane.postsFrameChangedNotifications = true
+        pane.postsBoundsChangedNotifications = true
+        for name in [NSView.frameDidChangeNotification, NSView.boundsDidChangeNotification] {
+            paneTokens.append(NotificationCenter.default.addObserver(forName: name, object: pane, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.place() }
+            })
+        }
+        place()
+    }
+
+    /// place lays the video out in the view: fit upright, or turned and
+    /// covering the largest box of the aspect that turns within the box the
+    /// view covers on screen.
+    private func place() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        playerLayer.frame = bounds
-        CATransaction.commit()
+        defer { CATransaction.commit() }
+        guard aspect > 0, bounds.width > 0, bounds.height > 0 else {
+            playerLayer.setAffineTransform(.identity)
+            playerLayer.frame = bounds
+            return
+        }
+        // How much the panes above scale the view, across and down.
+        let shown = convert(bounds, to: nil).size
+        let sx = shown.width > 0 ? shown.width / bounds.width : 1
+        let sy = shown.height > 0 ? shown.height / bounds.height : 1
+        // A box w×h turned by θ has bounds w|cos θ|+h|sin θ| wide and
+        // w|sin θ|+h|cos θ| high: with w = aspect·h, the largest h whose
+        // bounds fit the box on screen.
+        let t = degrees * .pi / 180
+        let c = abs(cos(t)), s = abs(sin(t))
+        let fw = bounds.width * sx, fh = bounds.height * sy
+        let h = min(fw / (aspect * c + s), fh / (aspect * s + c))
+        let w = aspect * h
+        playerLayer.setAffineTransform(.identity)
+        playerLayer.bounds = CGRect(x: 0, y: 0, width: w, height: h)
+        playerLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        // Mirrored, turned, then scaled back by what the panes scale, so
+        // that on screen it turns undistorted. The view's layer is not
+        // flipped: y goes up, so a clockwise turn on screen is a negative
+        // angle here, unless the view is flipped.
+        var m = CGAffineTransform(scaleX: flip ? -1 : 1, y: 1)
+        m = m.concatenating(CGAffineTransform(rotationAngle: isFlipped ? t : -t))
+        m = m.concatenating(CGAffineTransform(scaleX: 1 / sx, y: 1 / sy))
+        playerLayer.setAffineTransform(m)
+    }
+
+    func setTurn(degrees: Double, flip: Bool, aspect: Double) {
+        if degrees == self.degrees && flip == self.flip && aspect == self.aspect { return }
+        self.degrees = degrees
+        self.flip = flip
+        self.aspect = aspect
+        playerLayer.videoGravity = aspect > 0 ? .resizeAspectFill : .resizeAspect
+        place()
     }
 
     // Clicks go to native UI, which lays its controls over the video.
@@ -220,6 +297,7 @@ final class PlayerView: NSView, Player {
         let pos = player.currentTime()
         return PlayerState(
             ready: item?.status == .readyToPlay,
+            shown: item != nil && playerLayer.isReadyForDisplay,
             playing: player.timeControlStatus != .paused,
             ended: ended,
             position: pos.isNumeric ? .seconds(max(0, pos.seconds)) : .zero,
@@ -250,6 +328,8 @@ final class PlayerView: NSView, Player {
         observers.removeAll()
         itemStatus = nil
         listeners.removeAll()
+        for t in paneTokens { NotificationCenter.default.removeObserver(t) }
+        paneTokens.removeAll()
     }
 }
 

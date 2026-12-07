@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **True HDR on walls**: HDR videos on walls play in the system's player, as bright as an EDR screen allows, turned, flipped and framed like any item (rounded, circle and polaroid frames clip the video too), at any zoom, and they select, drag, resize and rotate like any item. Up to eight play in HDR at once; others play the tone mapped copy.
+- Built on MyGo 1.0 (1.0.0-beta.4): the interface is retained and updates only what changes, instead of rebuilding the window every frame.
+- Fixed: in the viewer, clicking an HDR video plays and pauses it, and double-clicking an HDR photo zooms in, as for any other.
+- Fixed: the info panel's buttons wrap instead of running past its edge.
+
 ## v0.3.0
 
 Play and pause, and HDR.

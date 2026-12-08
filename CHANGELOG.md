@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The wall's floating bars and the viewer's video controls are Liquid Glass: the wall, or the video, shows through them, frosted and bent along their edges.
+
 ## v1.0.2
 
 A new icon, and a README in Chinese.

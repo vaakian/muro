@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/video"
@@ -193,7 +194,11 @@ var (
 	viewerIcon   = s.Of(s.Padding(6), s.Radius(7), s.NoShrink(true), s.Hover(s.Background(s.RGBA(255, 255, 255, 0.12))), s.Pressed(s.Background(s.RGBA(255, 255, 255, 0.18))))
 	viewerIconOn = s.Of(s.Background(s.RGBA(255, 255, 255, 0.16)), s.Hover(s.Background(s.RGBA(255, 255, 255, 0.2))))
 	dimWhite     = s.RGBA(255, 255, 255, 0.7)
-	viewerInset  = s.Of(s.Position(s.Absolute), s.Top(56), s.Left(24), s.Right(24), s.Bottom(24))
+	// viewerGlass is the glass of the viewer's bars: clear, over the
+	// photo or the video, and darkened so that white reads on it in
+	// either look.
+	viewerGlass = glass.Glass{Style: glass.Clear, Tint: s.RGBA(0, 0, 0, 0.4)}
+	viewerInset = s.Of(s.Position(s.Absolute), s.Top(56), s.Left(24), s.Right(24), s.Bottom(24))
 )
 
 // viewerButton is an icon button of the viewer, light over its dark.
@@ -683,9 +688,9 @@ func (a *app) videoControls(v *viewer, p vplayer) {
 		s.Enter(s.Opacity(0), s.Y(10)), s.Exit(s.Opacity(0), s.Y(10)),
 		ui.Animate(&ui.Transition{Opacity: true, Pose: true, Animation: ui.Animation{Duration: 180 * time.Millisecond}})).
 		Children(func() {
-			ui.Row().Style(s.Width(640), s.MaxWidth(s.Percent(92)), s.Padding(6, 10), s.Gap(8), s.Radius(14), s.Align(s.Center),
-				s.Background(s.RGBA(20, 20, 24, 0.78)), s.BorderWidth(1), s.BorderColor(s.RGBA(255, 255, 255, 0.08)),
+			ui.Row().Style(s.Width(640), s.MaxWidth(s.Percent(92)), s.Padding(6, 10), s.Gap(8), s.Radius(99), s.Align(s.Center),
 				s.Shadow(s.BoxShadow{Y: 10, Blur: 30, Color: s.RGBA(0, 0, 0, 0.4)})).
+				Material(viewerGlass).
 				Children(func() {
 					a.viewerButton(func() *ui.SVG {
 						a.r()

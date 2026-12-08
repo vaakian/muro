@@ -5,6 +5,7 @@ import (
 	msg "github.com/vaakian/muro/locales"
 	"time"
 
+	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -56,10 +57,13 @@ var toolGroups = []toolGroup{
 	}},
 }
 
-// pill is the look of the wall's floating bars.
-var pill = s.Of(s.Direction(s.Horizontal), s.Padding(4), s.Gap(2), s.Radius(12), s.Align(s.Center),
-	s.Background(pal.raised.Alpha(0.96)), s.BorderWidth(1), s.BorderColor(pal.line),
-	s.Shadow(s.BoxShadow{Y: 8, Blur: 28, Color: s.LightDark(s.RGBA(0, 0, 0, 0.14), s.RGBA(0, 0, 0, 0.45))}))
+// pill is the look of the wall's floating bars, which are of glass
+// (barGlass): a capsule the wall shows through.
+var pill = s.Of(s.Direction(s.Horizontal), s.Padding(4), s.Gap(2), s.Radius(99), s.Align(s.Center),
+	s.Shadow(s.BoxShadow{Y: 6, Blur: 24, Color: s.LightDark(s.RGBA(0, 0, 0, 0.12), s.RGBA(0, 0, 0, 0.4))}))
+
+// barGlass is the Liquid Glass of the wall's floating bars.
+var barGlass = glass.Glass{}
 
 func divider() {
 	ui.Box().Style(s.Width(1), s.Height(18), s.Background(pal.line), s.Margin(0, 4), s.NoShrink(true))
@@ -75,7 +79,7 @@ func (a *app) selectionToolbar(id string) {
 	a.show(shown, func() {
 		ui.Row().PassThrough(true).Style(s.Position(s.Absolute), s.Top(12), s.Left(0), s.Right(0), s.Justify(s.Center)).Children(func() {
 			ui.Row().Style(pill, s.Enter(s.Opacity(0), s.Y(-8)), s.Exit(s.Opacity(0), s.Y(-8)),
-				ui.Animate(&ui.Transition{Opacity: true, Pose: true, Animation: ui.Snappy})).Children(func() {
+				ui.Animate(&ui.Transition{Opacity: true, Pose: true, Animation: ui.Snappy})).Material(barGlass).Children(func() {
 				// The bar changes its buttons with the number chosen.
 				rebuild(a, func() int { return min(len(a.cv.sel), 3) }, func(n int) { a.selectionButtons(b, n) })
 			})
@@ -103,10 +107,10 @@ func (a *app) selectionButtons(b func() *Board, n int) {
 			}
 		}
 		return msg.WallItems(len(its))
-	})).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(pal.muted), s.SingleLine(true), s.MaxWidth(160), s.Padding(0, 8))
+	})).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(pal.text), s.SingleLine(true), s.MaxWidth(160), s.Padding(0, 8))
 	divider()
-	a.iconButton(icFront, tip(msg.BringToFront(), "⌘]"), nil).OnClick(a.do(func() { a.layer(b(), 2) }))
-	a.iconButton(icBack, tip(msg.SendToBack(), "⌘["), nil).OnClick(a.do(func() { a.layer(b(), -2) }))
+	a.barButton(icFront, tip(msg.BringToFront(), "⌘]"), nil).OnClick(a.do(func() { a.layer(b(), 2) }))
+	a.barButton(icBack, tip(msg.SendToBack(), "⌘["), nil).OnClick(a.do(func() { a.layer(b(), -2) }))
 	anyPlays := func() bool {
 		bb := b()
 		moving := a.movingItems(bb)
@@ -118,7 +122,7 @@ func (a *app) selectionButtons(b func() *Board, n int) {
 		return false
 	}
 	a.show(func() bool { return len(a.movingItems(b())) > 0 }, func() {
-		a.iconButton(func() *ui.SVG {
+		a.barButton(func() *ui.SVG {
 			a.r()
 			if anyPlays() {
 				return icPause
@@ -132,10 +136,10 @@ func (a *app) selectionButtons(b func() *Board, n int) {
 		}), nil).OnClick(a.do(func() { a.togglePlayback(b(), a.movingItems(b())) }))
 	})
 	divider()
-	a.iconButton(icRotate, msg.Rotate90(), nil).OnClick(a.do(func() { a.edit(b(), func(q *Placement, _ *Media) { q.Rot = normDeg(q.Rot + 90) }) }))
-	a.iconButton(icStraighten, msg.Straighten(), nil).OnClick(a.do(func() { a.edit(b(), func(q *Placement, _ *Media) { q.Rot = 0 }) }))
-	a.iconButton(icFlip, tip(msg.Flip(), "H"), nil).OnClick(a.do(func() { a.edit(b(), func(q *Placement, _ *Media) { q.Flip = !q.Flip }) }))
-	a.iconButton(icFrame, tip(msg.Frame(), "⌥1–5"), nil).Menu(func(mn *ui.Menu) {
+	a.barButton(icRotate, msg.Rotate90(), nil).OnClick(a.do(func() { a.edit(b(), func(q *Placement, _ *Media) { q.Rot = normDeg(q.Rot + 90) }) }))
+	a.barButton(icStraighten, msg.Straighten(), nil).OnClick(a.do(func() { a.edit(b(), func(q *Placement, _ *Media) { q.Rot = 0 }) }))
+	a.barButton(icFlip, tip(msg.Flip(), "H"), nil).OnClick(a.do(func() { a.edit(b(), func(q *Placement, _ *Media) { q.Flip = !q.Flip }) }))
+	a.barButton(icFrame, tip(msg.Frame(), "⌥1–5"), nil).Menu(func(mn *ui.Menu) {
 		its := items()
 		frame := Frame(255)
 		if len(its) > 0 {
@@ -154,7 +158,7 @@ func (a *app) selectionButtons(b func() *Board, n int) {
 	})
 	if n >= 2 {
 		divider()
-		a.iconButton(icAlignL, msg.AlignAndSpace(), nil).Menu(func(mn *ui.Menu) {
+		a.barButton(icAlignL, msg.AlignAndSpace(), nil).Menu(func(mn *ui.Menu) {
 			k := len(items())
 			for _, t := range toolGroups[2].tools {
 				if (t.tool == ToolDistributeH || t.tool == ToolDistributeV) && k < 3 {
@@ -163,10 +167,10 @@ func (a *app) selectionButtons(b func() *Board, n int) {
 				mn.Item(t.name()).OnClick(a.do(func() { a.applyTool(b(), t.tool) }))
 			}
 		})
-		a.iconButton(icGrid, msg.TidyGrid(), nil).OnClick(a.do(func() { a.applyTool(b(), ToolGrid) }))
+		a.barButton(icGrid, msg.TidyGrid(), nil).OnClick(a.do(func() { a.applyTool(b(), ToolGrid) }))
 	}
 	divider()
-	a.iconButton(func() *ui.SVG {
+	a.barButton(func() *ui.SVG {
 		a.r()
 		if allLocked() {
 			return icUnlock
@@ -181,16 +185,16 @@ func (a *app) selectionButtons(b func() *Board, n int) {
 		on := !allLocked()
 		a.edit(b(), func(q *Placement, _ *Media) { q.Locked = on })
 	}))
-	a.iconButton(icCopy, tip(msg.Duplicate(), "⌘D"), nil).OnClick(a.do(func() { a.duplicateSelected(b()) }))
+	a.barButton(icCopy, tip(msg.Duplicate(), "⌘D"), nil).OnClick(a.do(func() { a.duplicateSelected(b()) }))
 	if n == 1 {
-		a.iconButton(icExpand, tip(msg.Open(), "↩"), nil).OnClick(a.do(func() {
+		a.barButton(icExpand, tip(msg.Open(), "↩"), nil).OnClick(a.do(func() {
 			if its := items(); len(its) > 0 {
 				list := a.boardMedia(b())
 				a.openViewer(list, indexIn(list, its[0].MediaID), false)
 			}
 		}))
 	}
-	a.iconButton(icTrash, tip(msg.RemoveFromWall(), "⌫"), nil).OnClick(a.do(func() { a.deleteSelected(b()) }))
+	a.barButton(icTrash, tip(msg.RemoveFromWall(), "⌫"), nil).OnClick(a.do(func() { a.deleteSelected(b()) }))
 }
 
 // canvasToolbar is the bar at the foot of the wall: history, arranging,
@@ -204,32 +208,32 @@ func (a *app) canvasToolbar(id string, cm *camera) {
 		})
 	}
 	ui.Row().PassThrough(true).Style(s.Position(s.Absolute), s.Bottom(16), s.Left(0), s.Right(0), s.Justify(s.Center)).Children(func() {
-		ui.Row().Style(pill).Children(func() {
+		ui.Row().Style(pill).Material(barGlass).Children(func() {
 			noUndo := a.is(func() bool { return !a.canUndo(b()) })
-			a.iconButton(icUndo, tip(msg.Undo(), "⌘Z"), nil).Disabled(noUndo).Style(s.When(noUndo, s.Opacity(0.4))).
+			a.barButton(icUndo, tip(msg.Undo(), "⌘Z"), nil).Disabled(noUndo).Style(s.When(noUndo, s.Opacity(0.4))).
 				OnClick(a.do(func() { a.undo(b()) }))
 			noRedo := a.is(func() bool { return !a.canRedo(b()) })
-			a.iconButton(icRedo, tip(msg.Redo(), "⇧⌘Z"), nil).Disabled(noRedo).Style(s.When(noRedo, s.Opacity(0.4))).
+			a.barButton(icRedo, tip(msg.Redo(), "⇧⌘Z"), nil).Disabled(noRedo).Style(s.When(noRedo, s.Opacity(0.4))).
 				OnClick(a.do(func() { a.redo(b()) }))
 			divider()
 			a.arrangeButton(b)
-			a.iconButton(icMagnet, msg.SnapTip(), func() bool { return a.set().Snap }).OnClick(a.do(func() {
+			a.barButton(icMagnet, msg.SnapTip(), func() bool { return a.set().Snap }).OnClick(a.do(func() {
 				a.store.Settings.Snap = !a.store.Settings.Snap
 				a.store.save()
 			}))
 			divider()
-			a.iconButton(icZoomOut, tip(msg.ZoomOut(), "−"), nil).OnClick(zoomBy(func() float32 { return 0.8 }))
+			a.barButton(icZoomOut, tip(msg.ZoomOut(), "−"), nil).OnClick(zoomBy(func() float32 { return 0.8 }))
 			ui.ButtonBase().Label(msg.ZoomTo100()).Tooltip(tip(msg.ZoomTo100(), "⌘0")).
-				Style(s.Padding(4, 6), s.Radius(7), s.Width(52), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(pal.hover))).
+				Style(s.Padding(4, 6), s.Radius(99), s.Width(52), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(pal.hover))).
 				OnClick(zoomBy(func() float32 { return 1 / cm.zoom })).
 				Children(func() {
 					ui.Text(a.str(func() string { return fmt.Sprintf("%.0f%%", cm.zoom*100) })).
-						Style(s.FontSize(12), s.FontWeight(550), s.TextColor(pal.muted), s.FontFeatures("tnum"))
+						Style(s.FontSize(12), s.FontWeight(550), s.TextColor(pal.text), s.FontFeatures("tnum"))
 				})
-			a.iconButton(icZoomIn, tip(msg.ZoomIn(), "+"), nil).OnClick(zoomBy(func() float32 { return 1.25 }))
-			a.iconButton(icFit, tip(msg.ZoomToFit(), "⇧1"), nil).OnClick(a.do(func() { a.flyFit(b(), cm, nil) }))
+			a.barButton(icZoomIn, tip(msg.ZoomIn(), "+"), nil).OnClick(zoomBy(func() float32 { return 1.25 }))
+			a.barButton(icFit, tip(msg.ZoomToFit(), "⇧1"), nil).OnClick(a.do(func() { a.flyFit(b(), cm, nil) }))
 			divider()
-			a.iconButton(icPlus, msg.AddMedia(), nil).Menu(func(mn *ui.Menu) {
+			a.barButton(icPlus, msg.AddMedia(), nil).Menu(func(mn *ui.Menu) {
 				mn.Item(msg.AddFiles()).OnClick(a.chooseFiles)
 				mn.Item(msg.AddFolderToLibrary()).OnClick(a.chooseFolders)
 				mn.Separator()
@@ -245,7 +249,7 @@ func (a *app) arrangeButton(b func() *Board) {
 	open := cv.arrangeOpen
 	on := open.Get
 	btn := ui.ButtonBase().Label(msg.Arrange()).Tooltip(msg.ArrangeTip()).
-		Style(s.Direction(s.Horizontal), s.Padding(5, 10, 5, 8), s.Radius(7), s.Gap(6), s.Align(s.Center),
+		Style(s.Direction(s.Horizontal), s.Padding(5, 10, 5, 8), s.Radius(99), s.Gap(6), s.Align(s.Center),
 			s.Hover(s.Background(pal.hover)), s.When(on, s.Background(pal.accentSoft), s.Hover(s.Background(pal.accentSoft)))).
 		OnClick(func() { open.Set(!open.Peek()) }).
 		Children(func() {

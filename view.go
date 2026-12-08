@@ -408,13 +408,24 @@ func (a *app) sideFooter() {
 // iconButton is a quiet square button with an icon, shown chosen while on
 // says so (nil: never).
 func (a *app) iconButton[I ui.SVGValue, T ui.StringValue](ic I, tip T, on func() bool) ui.Element {
+	return a.iconButtonIn(ic, tip, on, pal.muted)
+}
+
+// barButton is an icon button on the glass of the wall's bars: round, and
+// its icon in the text's color, which reads over whatever shows through.
+func (a *app) barButton[I ui.SVGValue, T ui.StringValue](ic I, tip T, on func() bool) ui.Element {
+	return a.iconButtonIn(ic, tip, on, pal.text).Style(s.Radius(99))
+}
+
+// iconButtonIn is an icon button whose icon is of color ink until hovered.
+func (a *app) iconButtonIn[I ui.SVGValue, T ui.StringValue](ic I, tip T, on func() bool, ink s.Color) ui.Element {
 	b := ui.ButtonBase().Label(tip).Tooltip(tip).Group().Style(iconStyle)
 	if on != nil {
 		on = a.is(on)
 		b.Style(s.When(on, iconOn))
 	}
 	return b.Children(func() {
-		i := ui.Icon(ic).Style(s.Width(17), s.Height(17), s.TextColor(pal.muted), s.GroupHover(s.TextColor(pal.text)))
+		i := ui.Icon(ic).Style(s.Width(17), s.Height(17), s.TextColor(ink), s.GroupHover(s.TextColor(pal.text)))
 		if on != nil {
 			i.Style(s.When(on, s.TextColor(pal.accent), s.GroupHover(s.TextColor(pal.accent))))
 		}

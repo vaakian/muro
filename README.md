@@ -5,13 +5,13 @@
 **A native wall for your photos and videos.**
 Pin them anywhere, layer them, turn and resize them like prints on a studio wall, then tidy up in one click.
 
-[Download for macOS](https://github.com/vaakian/muro/releases/latest) · [What's new](CHANGELOG.md) · [中文](#中文简介)
+[Download for macOS](https://github.com/vaakian/muro/releases/latest) · [What's new](CHANGELOG.md) · [简体中文](README.zh-CN.md)
 
 ![Muro: a moodboard wall with the library drawer](docs/wall.png)
 
 </div>
 
-Muro is built with [MyGo](https://github.com/egoist/mygo)'s native UI: no web view, one Go binary, GPU-drawn, and fast on libraries of thousands of files.
+Muro is built with [MyGo](https://github.com/egoist/mygo)'s native UI: no web view, a single Go binary, drawn on the GPU, and fast with libraries of thousands of files.
 
 ## Features
 
@@ -40,7 +40,7 @@ Tools apply to the selection, or to the whole wall when nothing is selected.
 **Library and viewing**
 - Add folders: Muro scans them in the background, keeps an index, and caches thumbnails on disk. It reads JPEG, PNG, WebP, HEIC, GIF, MP4, MOV, MKV and more.
 - The library drawer browses All Media, Photos, Videos, Favorites or a single folder, with search and sorting. A ✓ marks what's already on the wall.
-- Videos and GIFs play on the wall. Hover over one to play or pause it, or press K (Space with videos selected); hover over a selected video to hear it.
+- Videos and GIFs play on the wall. Hover over one to play or pause it, or press K (or tap Space with videos selected). Hover over a selected video to hear it.
 - **HDR**: HDR videos (iPhone HLG, HDR10, Dolby Vision) and HDR photos (gain-map HEIC and JPEG, PQ/HLG AVIF) show in true HDR on screens with extended dynamic range: in the viewer, and HDR videos on walls too, turned and framed like any item. Past eight HDR videos at once, the others play from a copy macOS tone maps to standard range, so their colors stay true.
 - A full-screen viewer with zoom, pan, a filmstrip, video controls and a slideshow with Ken Burns motion.
 - Keep as many walls as you like. A command palette (⌘K) reaches every action.
@@ -94,7 +94,7 @@ Muro works without extra tools. If [FFmpeg](https://ffmpeg.org) is installed (`b
 
 ## Build from source
 
-You need Go 1.27 or later and Swift 6 (the Xcode Command Line Tools) on macOS. MyGo needs no cgo; its CLI is pinned in `go.mod` as a tool. HDR and system posters come from a small Swift native module, `modules/av`: build it once for `go run`, or Muro runs without it, in standard range.
+You need macOS with Go 1.27 or later and Swift 6 (the Xcode Command Line Tools). MyGo needs no cgo, and its CLI is pinned in `go.mod` as a tool. HDR playback and system posters come from a small Swift module, `modules/av`: build it once before `go run`. Without it Muro still runs, in standard range only.
 
 ```sh
 git clone https://github.com/vaakian/muro && cd muro
@@ -124,11 +124,3 @@ go tool mygo build -platform darwin/universal   # Muro.app and a .dmg in build/ 
 | `view.go`, `app.go` | Window layout, sidebar, commands, actions |
 
 Releases are built by GitHub Actions: pushing a tag `vX.Y.Z` tests, builds a universal `.dmg` and zipped `.app`, and publishes them with the notes from [CHANGELOG.md](CHANGELOG.md).
-
-## 中文简介
-
-![中文界面，浅色外观，折叠的边栏](docs/zh.png)
-
-Muro 是一款用 [MyGo](https://github.com/egoist/mygo) 原生 UI 编写的 macOS 媒体墙应用。图片、视频、GIF 可以在无限画布上自由摆放、叠放、旋转和缩放，可以加相框（拍立得、圆形、悬浮阴影等），名称支持隐藏、悬停显示或始终显示，所有操作都能撤销和重做。
-
-底部的「整理」提供一键排版（网格、瀑布流、环形、扇形、堆叠、散落等）和整理工具（推开重叠、摆正、对齐、等距分布），可以按名称、日期、大小或颜色排序。右侧抽屉浏览资料库，拖进来或双击就能上墙。界面支持简体中文和英文，默认跟随系统语言，可在「设置」（⌘,）或「显示 → 语言」中随时切换；外观可选跟随系统、浅色或深色，左侧边栏可折叠成图标栏（⌘\\）。墙上的视频和 GIF 悬停即可播放/暂停，也可以按 K 或在选中视频时轻点空格。支持 HDR：查看器中 HDR 视频（iPhone HLG、HDR10、杜比视界）和 HDR 照片（带增益图的 HEIC/JPEG）会在支持 EDR 的屏幕上以真正的高动态范围显示；墙上的 HDR 视频同样以真正的 HDR 播放，可以像其他内容一样旋转和加相框；同时超过八个时，其余的播放经 macOS 色调映射的标准动态范围副本，色彩准确不发灰。从 [Releases](https://github.com/vaakian/muro/releases/latest) 下载 `.dmg` 安装即可。

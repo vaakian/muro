@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"image/jpeg"
 	"io"
 	"os"
 	"path/filepath"
@@ -125,6 +126,47 @@ func TestDownscaleAndOrient(t *testing.T) {
 	if err != nil || w != 1200 || h != 800 {
 		t.Fatalf("probe %dx%d %v", w, h, err)
 	}
+}
+
+// A JPEG of halved chroma shrunk less than twice keeps its colors: its
+// chroma planes, smaller than the thumbnail, are stretched, not left with
+// gaps of zero (which showed as green stripes on the wall).
+func TestDownscaleStretchesChroma(t *testing.T) {
+	const w, h = 1200, 800
+	data, err := makeThumb(writeTestJPEG(t, w, h), 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := jpeg.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := img.Bounds()
+	if b.Dx() != 1024 || b.Dy() != 682 {
+		t.Fatalf("thumb is %dx%d", b.Dx(), b.Dy())
+	}
+	worst := 0
+	for y := 0; y < b.Dy(); y++ {
+		for x := 0; x < b.Dx(); x++ {
+			r, g, bl, _ := img.At(x, y).RGBA()
+			// writeTestJPEG's colors at the place the pixel shows.
+			sx, sy := x*w/b.Dx(), y*h/b.Dy()
+			want := [3]int{sx * 255 / w, sy * 255 / h, 120}
+			for i, got := range [3]int{int(r >> 8), int(g >> 8), int(bl >> 8)} {
+				worst = max(worst, iabs(got-want[i]))
+			}
+		}
+	}
+	if worst > 24 {
+		t.Fatalf("a channel is off by %d", worst)
+	}
+}
+
+func iabs(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 // newTestApp makes an app of four photos, with no window.

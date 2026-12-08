@@ -40,6 +40,10 @@ const (
 
 var picSides = [...]int{480, 1024, 4096}
 
+// thumbVersion names the thumbnails made as now: bump it when they are
+// made differently, and those of before are made anew and deleted.
+const thumbVersion = 2
+
 // sizeFor picks the picture for a tile of side DIPs, on a screen of two
 // pixels a DIP.
 func sizeFor(side float32) picSize {
@@ -111,7 +115,19 @@ func newPictures(cacheDir string) *Pictures {
 	}
 	p.cond = sync.NewCond(&p.mu)
 	_ = os.MkdirAll(p.dir, 0o755)
+	go p.dropOldThumbs()
 	return p
+}
+
+// dropOldThumbs deletes the thumbnails of an older thumbVersion.
+func (p *Pictures) dropOldThumbs() {
+	old, _ := filepath.Glob(filepath.Join(p.dir, "*.thumb"))
+	keep := fmt.Sprintf("_v%d.thumb", thumbVersion)
+	for _, f := range old {
+		if !strings.HasSuffix(f, keep) {
+			os.Remove(f)
+		}
+	}
 }
 
 // start runs the workers, which hand pictures to the main thread through
@@ -335,7 +351,7 @@ func (p *Pictures) make(m *Media, size picSize) (*ui.Bitmap, []byte, error) {
 		b, err := ui.DecodeBitmapScaled(data, picSides[picFull])
 		return b, nil, err
 	}
-	cached := filepath.Join(p.dir, fmt.Sprintf("%s_%x_%d.thumb", m.ID, m.ModTime.Unix(), picSides[size]))
+	cached := filepath.Join(p.dir, fmt.Sprintf("%s_%x_%d_v%d.thumb", m.ID, m.ModTime.Unix(), picSides[size], thumbVersion))
 	if data, err := os.ReadFile(cached); err == nil {
 		if b, err := ui.DecodeBitmap(data); err == nil {
 			return b, data, nil
@@ -587,69 +603,64 @@ func chromaH(yc *image.YCbCr, h int) int {
 	return h
 }
 
-// boxPlane shrinks a plane of bytes to dw×dh, each byte the average of
-// those it covers.
+// boxPlane scales a plane of bytes to dw×dh, each byte the average of
+// those it covers (spans): a chroma plane, half as large as the picture,
+// may be stretched.
 func boxPlane(src []uint8, sw, sh, stride, dw, dh int) []uint8 {
 	dst := make([]uint8, dw*dh)
-	sums := make([]uint32, dw)
-	counts := make([]uint32, dw)
-	xmap := make([]int, sw)
-	for x := range sw {
-		xmap[x] = min(x*dw/sw, dw-1)
-	}
-	y0 := 0
-	for dy := range dh {
-		y1 := max((dy+1)*sh/dh, y0+1)
-		clear(sums)
-		clear(counts)
-		for y := y0; y < y1 && y < sh; y++ {
-			row := src[y*stride:]
-			for x := 0; x < sw && x < len(row); x++ {
-				d := xmap[x]
-				sums[d] += uint32(row[x])
-				counts[d]++
-			}
-		}
+	xs, ys := spans(sw, dw), spans(sh, dh)
+	for dy, yr := range ys {
 		out := dst[dy*dw:]
-		for x := range dw {
-			if counts[x] > 0 {
-				out[x] = uint8(sums[x] / counts[x])
+		for dx, xr := range xs {
+			var sum, n uint32
+			for y := yr[0]; y < yr[1]; y++ {
+				row := src[y*stride:]
+				for x := xr[0]; x < xr[1] && x < len(row); x++ {
+					sum += uint32(row[x])
+					n++
+				}
+			}
+			if n > 0 {
+				out[dx] = uint8(sum / n)
 			}
 		}
-		y0 = y1
 	}
 	return dst
 }
 
-// boxChannel shrinks channel c of an RGBA picture into dst.
+// boxChannel scales channel c of an RGBA picture into dst, as boxPlane
+// does.
 func boxChannel(src []uint8, sw, sh, stride, c int, dst []uint8, dw, dh, dstride int) {
-	sums := make([]uint32, dw)
-	counts := make([]uint32, dw)
-	xmap := make([]int, sw)
-	for x := range sw {
-		xmap[x] = min(x*dw/sw, dw-1)
-	}
-	y0 := 0
-	for dy := range dh {
-		y1 := max((dy+1)*sh/dh, y0+1)
-		clear(sums)
-		clear(counts)
-		for y := y0; y < y1 && y < sh; y++ {
-			row := src[y*stride:]
-			for x := range sw {
-				d := xmap[x]
-				sums[d] += uint32(row[x*4+c])
-				counts[d]++
-			}
-		}
+	xs, ys := spans(sw, dw), spans(sh, dh)
+	for dy, yr := range ys {
 		out := dst[dy*dstride:]
-		for x := range dw {
-			if counts[x] > 0 {
-				out[x*4+c] = uint8(sums[x] / counts[x])
+		for dx, xr := range xs {
+			var sum, n uint32
+			for y := yr[0]; y < yr[1]; y++ {
+				row := src[y*stride:]
+				for x := xr[0]; x < xr[1]; x++ {
+					sum += uint32(row[x*4+c])
+					n++
+				}
+			}
+			if n > 0 {
+				out[dx*4+c] = uint8(sum / n)
 			}
 		}
-		y0 = y1
 	}
+}
+
+// spans are, for each of d new pixels along a side of s old ones, the
+// first old pixel it covers and the one past its last: all those under it
+// where it shrinks, the one it falls on where it stretches.
+func spans(s, d int) [][2]int {
+	out := make([][2]int, d)
+	for i := range d {
+		a := min(i*s/d, s-1)
+		b := min(max((i+1)*s/d, a+1), s)
+		out[i] = [2]int{a, b}
+	}
+	return out
 }
 
 // orient turns a picture upright as its EXIF orientation o says.

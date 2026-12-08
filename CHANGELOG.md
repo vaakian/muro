@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The wall's floating bars and the viewer's video controls are Liquid Glass: the wall, or the video, shows through them, frosted and bent along their edges.
+- Fixed: photos between 1024 and 2048 pixels long (and between 480 and 960) no longer show green stripes and a green band on walls and in the library. Their thumbnails are made anew.
 
 ## v1.0.2
 

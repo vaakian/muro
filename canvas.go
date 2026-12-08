@@ -1130,11 +1130,11 @@ func (a *app) canvasItem(id, uid string, cm *camera) {
 			a.playButton(id, item, m, cm, hovered)
 		}
 		a.show(func() bool { p := item(); return p.Locked && (cv.hover == uid || cv.sel[uid]) }, func() {
-			ui.Text(msg.ItemLocked()).PassThrough(true).Style(s.FontWeight(600), s.TextColor(white), s.Background(s.RGBA(0, 0, 0, 0.55)),
+			ui.Text(msg.ItemLocked()).PassThrough(true).Style(s.FontWeight(600), s.TextColor(white),
 				a.dyn(func() s.Attr {
 					z := cm.zoom
-					return s.Of(s.FontSize(10/z), s.Position(s.Absolute), s.Top(6/z), s.Right(6/z), s.Padding(2/z, 6/z), s.Radius(4/z))
-				}))
+					return s.Of(s.FontSize(10/z), s.Position(s.Absolute), s.Top(6/z), s.Right(6/z), s.Padding(2/z, 7/z), s.Radius(99))
+				})).Material(mediaGlass)
 		})
 		a.show(func() bool { return hovered() && !cv.sel[uid] }, func() {
 			ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.BorderColor(pal.accent.Alpha(0.5)), a.dyn(func() s.Attr {
@@ -2003,14 +2003,13 @@ func (a *app) playButton(id string, item func() *Placement, m *Media, cm *camera
 		}
 		ui.Box().Label(label).Tooltip(label).
 			Style(s.Cursor(s.CursorPointer), s.Align(s.Center), s.Justify(s.Center),
-				s.Background(s.RGBA(0, 0, 0, 0.42)), s.BorderColor(s.RGBA(255, 255, 255, 0.25)),
-				s.Hover(s.Background(s.RGBA(0, 0, 0, 0.6))),
 				s.Enter(s.Opacity(0), s.Scale(0.8)), s.Exit(s.Opacity(0), s.Scale(0.8)),
-				ui.Animate(&ui.Transition{Colors: true, Opacity: true, Pose: true, Animation: ui.Animation{Duration: 140 * time.Millisecond}}),
+				ui.Animate(&ui.Transition{Opacity: true, Pose: true, Animation: ui.Animation{Duration: 140 * time.Millisecond}}),
 				a.dyn(func() s.Attr {
 					sz, x, y := size()
-					return s.Of(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(sz), s.Height(sz), s.Radius(sz/2), s.BorderWidth(1/cm.zoom))
+					return s.Of(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(sz), s.Height(sz), s.Radius(sz/2))
 				})).
+			Material(mediaButtonGlass).
 			OnClick(a.do(func() { a.togglePlayback(a.boardOf(id), map[string]bool{item().UID: true}) })).
 			Children(func() {
 				ui.Icon(func() *ui.SVG {

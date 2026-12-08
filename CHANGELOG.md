@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The wall's floating bars and the viewer's video controls are Liquid Glass: the wall, or the video, shows through them, frosted and bent along their edges.
+- Liquid Glass: the wall's floating bars, the Arrange and Options popovers, the Settings sheet, and the viewer's buttons, arrows and video controls are glass that the wall, the photo or the video shows through, frosted and bent along their edges. So are the play button and the Locked badge of items on a wall.
 - Fixed: photos between 1024 and 2048 pixels long (and between 480 and 960) no longer show green stripes and a green band on walls and in the library. Their thumbnails are made anew.
 
 ## v1.0.2

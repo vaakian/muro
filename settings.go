@@ -157,7 +157,7 @@ func (a *app) prefsSheet() {
 	})
 	ui.DialogBase(a.prefs, func(backdrop, panel ui.Element) {
 		backdrop.Style(s.Background(s.RGBA(0, 0, 0, 0.4)))
-		panel.Label(msg.SettingsTitle()).Style(s.Radius(14), s.Background(pal.panel), s.BorderWidth(1), s.BorderColor(pal.line),
+		panel.Label(msg.SettingsTitle()).Material(panelGlass).Style(s.Radius(22),
 			s.Shadow(s.BoxShadow{Y: 24, Blur: 64, Color: s.RGBA(0, 0, 0, 0.35)}), s.Overflow(s.Clip),
 			s.Enter(s.Opacity(0), s.Scale(0.96)), s.Exit(s.Opacity(0), s.Scale(0.96)),
 			ui.Animate(&ui.Transition{Opacity: true, Pose: true, Animation: ui.Animation{Duration: 160 * time.Millisecond}}),
@@ -192,7 +192,7 @@ func (a *app) prefsSheet() {
 
 // prefsNav is the list of the pages of Settings.
 func (a *app) prefsNav() {
-	ui.Column().Style(s.Width(184), s.NoShrink(true), s.Padding(18, 10), s.Gap(2), s.Background(pal.side), s.BorderWidth(0, 1, 0, 0), s.BorderColor(pal.line)).Children(func() {
+	ui.Column().Style(s.Width(184), s.NoShrink(true), s.Padding(18, 10), s.Gap(2), s.Background(pal.hover), s.BorderWidth(0, 1, 0, 0), s.BorderColor(pal.line)).Children(func() {
 		ui.Text(msg.SettingsTitle()).Style(s.FontSize(18), s.FontWeight(700), s.Padding(2, 10, 14, 10))
 		for i, p := range []struct {
 			ic    *ui.SVG

@@ -9,7 +9,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/i18n"
-	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/video"
@@ -191,14 +190,10 @@ func (v *viewer) refreshHDR() {
 }
 
 var (
-	viewerIcon   = s.Of(s.Padding(6), s.Radius(7), s.NoShrink(true), s.Hover(s.Background(s.RGBA(255, 255, 255, 0.12))), s.Pressed(s.Background(s.RGBA(255, 255, 255, 0.18))))
+	viewerIcon   = s.Of(s.Padding(6), s.Radius(99), s.NoShrink(true), s.Hover(s.Background(s.RGBA(255, 255, 255, 0.12))), s.Pressed(s.Background(s.RGBA(255, 255, 255, 0.18))))
 	viewerIconOn = s.Of(s.Background(s.RGBA(255, 255, 255, 0.16)), s.Hover(s.Background(s.RGBA(255, 255, 255, 0.2))))
 	dimWhite     = s.RGBA(255, 255, 255, 0.7)
-	// viewerGlass is the glass of the viewer's bars: clear, over the
-	// photo or the video, and darkened so that white reads on it in
-	// either look.
-	viewerGlass = glass.Glass{Style: glass.Clear, Tint: s.RGBA(0, 0, 0, 0.4)}
-	viewerInset = s.Of(s.Position(s.Absolute), s.Top(56), s.Left(24), s.Right(24), s.Bottom(24))
+	viewerInset  = s.Of(s.Position(s.Absolute), s.Top(56), s.Left(24), s.Right(24), s.Bottom(24))
 )
 
 // viewerButton is an icon button of the viewer, light over its dark.
@@ -328,34 +323,37 @@ func (a *app) viewerBar(v *viewer) {
 				s.Padding(2, 6), s.Radius(5), s.BorderWidth(1), s.BorderColor(gold.Alpha(0.55)), s.NoShrink(true), s.MarginLeft(4))
 		})
 		ui.Spacer()
-		a.show(func() bool { return v.cur().Kind != KindVideo }, func() {
-			a.viewerButton(icZoomOut, tip(msg.ZoomOut(), "−"), nil).OnClick(a.do(func() { v.setZoom(v.zoom / 1.4) }))
-			a.viewerButton(icZoomIn, tip(msg.ZoomIn(), "+"), nil).OnClick(a.do(func() { v.setZoom(v.zoom * 1.4) }))
+		// The item's buttons, on a capsule of glass.
+		ui.Row().Style(s.Padding(3), s.Gap(1), s.Radius(99), s.Align(s.Center)).Material(mediaGlass).Children(func() {
+			a.show(func() bool { return v.cur().Kind != KindVideo }, func() {
+				a.viewerButton(icZoomOut, tip(msg.ZoomOut(), "−"), nil).OnClick(a.do(func() { v.setZoom(v.zoom / 1.4) }))
+				a.viewerButton(icZoomIn, tip(msg.ZoomIn(), "+"), nil).OnClick(a.do(func() { v.setZoom(v.zoom * 1.4) }))
+			})
+			a.viewerButton(func() *ui.SVG {
+				if a.is(func() bool { return v.slideshow })() {
+					return icPause
+				}
+				return icPresent
+			}, tip(msg.Slideshow(), "S"), func() bool { return v.slideshow }).OnClick(a.do(v.toggleSlideshow))
+			fav := func() bool { return a.store.Favorites[v.cur().ID] }
+			a.viewerButton(func() *ui.SVG {
+				if a.is(fav)() {
+					return icHeartOn
+				}
+				return icHeart
+			}, tip(msg.Favorite(), "F"), fav).OnClick(a.do(func() { a.toggleFavorite(v.cur().ID) }))
+			a.viewerButton(icBoard, msg.AddToWall(), nil).Menu(func(mn *ui.Menu) { a.addToBoardMenu(mn, []string{v.cur().ID}) })
+			a.viewerButton(icReveal, msg.RevealInFinder(), nil).OnClick(func() { a.reveal(v.cur()) })
+			a.viewerButton(icInfo, tip(msg.Info(), "I"), func() bool { return v.info }).OnClick(a.do(func() { v.info = !v.info }))
+			a.viewerButton(func() *ui.SVG {
+				a.r()
+				if a.fullScreen() {
+					return icShrink
+				}
+				return icExpand
+			}, tip(msg.FullScreen(), "⌃⌘F"), nil).OnClick(a.do(func() { a.win.ToggleFullScreen() }))
+			a.viewerButton(icClose, tip(msg.Close(), "Esc"), nil).OnClick(a.do(a.closeViewer))
 		})
-		a.viewerButton(func() *ui.SVG {
-			if a.is(func() bool { return v.slideshow })() {
-				return icPause
-			}
-			return icPresent
-		}, tip(msg.Slideshow(), "S"), func() bool { return v.slideshow }).OnClick(a.do(v.toggleSlideshow))
-		fav := func() bool { return a.store.Favorites[v.cur().ID] }
-		a.viewerButton(func() *ui.SVG {
-			if a.is(fav)() {
-				return icHeartOn
-			}
-			return icHeart
-		}, tip(msg.Favorite(), "F"), fav).OnClick(a.do(func() { a.toggleFavorite(v.cur().ID) }))
-		a.viewerButton(icBoard, msg.AddToWall(), nil).Menu(func(mn *ui.Menu) { a.addToBoardMenu(mn, []string{v.cur().ID}) })
-		a.viewerButton(icReveal, msg.RevealInFinder(), nil).OnClick(func() { a.reveal(v.cur()) })
-		a.viewerButton(icInfo, tip(msg.Info(), "I"), func() bool { return v.info }).OnClick(a.do(func() { v.info = !v.info }))
-		a.viewerButton(func() *ui.SVG {
-			a.r()
-			if a.fullScreen() {
-				return icShrink
-			}
-			return icExpand
-		}, tip(msg.FullScreen(), "⌃⌘F"), nil).OnClick(a.do(func() { a.win.ToggleFullScreen() }))
-		a.viewerButton(icClose, tip(msg.Close(), "Esc"), nil).OnClick(a.do(a.closeViewer))
 	})
 }
 
@@ -477,9 +475,9 @@ func (a *app) viewerStage(v *viewer) {
 				}
 				ui.ButtonBase().Label(label).Style(s.Position(s.Absolute), side, s.Top(s.Percent(50)), s.Width(44), s.Height(44),
 					s.MarginTop(-22), s.Radius(22), s.Align(s.Center), s.Justify(s.Center),
-					s.Background(s.RGBA(255, 255, 255, 0.10)), s.Hover(s.Background(s.RGBA(255, 255, 255, 0.2))),
-					ui.Animate(&ui.Transition{Opacity: true, Colors: true, Animation: ui.Animation{Duration: 150 * time.Millisecond}}),
+					ui.Animate(&ui.Transition{Opacity: true, Animation: ui.Animation{Duration: 150 * time.Millisecond}}),
 					a.dyn(func() s.Attr { return s.Opacity(b2f(v.chrome(), 1, 0)) })).
+					Material(mediaButtonGlass).
 					OnClick(a.do(func() { v.step(d) })).
 					Children(func() { ui.Icon(ic).Style(s.Width(22), s.Height(22), s.TextColor(white)) })
 			}
@@ -497,7 +495,7 @@ func (a *app) viewerStage(v *viewer) {
 		a.show(func() bool { return v.zoom > 1.01 }, func() {
 			ui.Text(a.str(func() string { return fmt.Sprintf("%.0f%%", v.zoom*100) })).
 				Style(s.FontSize(11), s.FontWeight(600), s.TextColor(white), s.Position(s.Absolute), s.Bottom(14), s.Left(16),
-					s.Padding(3, 8), s.Radius(99), s.Background(s.RGBA(0, 0, 0, 0.5)))
+					s.Padding(3, 8), s.Radius(99)).Material(mediaGlass)
 		})
 	})
 }
@@ -690,7 +688,7 @@ func (a *app) videoControls(v *viewer, p vplayer) {
 		Children(func() {
 			ui.Row().Style(s.Width(640), s.MaxWidth(s.Percent(92)), s.Padding(6, 10), s.Gap(8), s.Radius(99), s.Align(s.Center),
 				s.Shadow(s.BoxShadow{Y: 10, Blur: 30, Color: s.RGBA(0, 0, 0, 0.4)})).
-				Material(viewerGlass).
+				Material(mediaGlass).
 				Children(func() {
 					a.viewerButton(func() *ui.SVG {
 						a.r()

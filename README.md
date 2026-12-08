@@ -52,6 +52,7 @@ Tools apply to the selection, or to the whole wall when nothing is selected.
 - **Settings** (⌘,): language, appearance, names, the frame of new items, snapping, the dot grid, slideshow timing, library folders and the thumbnail cache.
 - **English and 简体中文**: Muro follows the system language, falls back to English, and switches live.
 - **Light, dark or the system's** appearance.
+- **Liquid Glass**: the wall's bars, popovers, the Settings sheet and the viewer's controls are glass that the wall, the photo or the video shows through.
 - The **sidebar folds** to a slim rail of wall covers and library icons (⌘\\).
 
 ## Install

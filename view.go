@@ -528,7 +528,8 @@ func (a *app) settingSlider(label string, v *float64, lo, hi, step float64) ui.E
 
 func (a *app) settingsButton() {
 	b := a.iconButton(icSliders, msg.Options(), a.settings.Get).OnClick(func() { a.settings.Set(!a.settings.Peek()) })
-	ui.Popover(b, a.settings, func(ui.Element) {
+	ui.Popover(b, a.settings, func(panel ui.Element) {
+		glassPanel(panel)
 		st := &a.store.Settings
 		ui.Column().Style(s.Width(260), s.Padding(14), s.Gap(12)).Children(func() {
 			ui.Text(msg.Options()).Style(s.FontWeight(650), s.FontSize(13))

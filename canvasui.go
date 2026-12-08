@@ -5,7 +5,6 @@ import (
 	msg "github.com/vaakian/muro/locales"
 	"time"
 
-	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -61,9 +60,6 @@ var toolGroups = []toolGroup{
 // (barGlass): a capsule the wall shows through.
 var pill = s.Of(s.Direction(s.Horizontal), s.Padding(4), s.Gap(2), s.Radius(99), s.Align(s.Center),
 	s.Shadow(s.BoxShadow{Y: 6, Blur: 24, Color: s.LightDark(s.RGBA(0, 0, 0, 0.12), s.RGBA(0, 0, 0, 0.4))}))
-
-// barGlass is the Liquid Glass of the wall's floating bars.
-var barGlass = glass.Glass{}
 
 func divider() {
 	ui.Box().Style(s.Width(1), s.Height(18), s.Background(pal.line), s.Margin(0, 4), s.NoShrink(true))
@@ -256,7 +252,8 @@ func (a *app) arrangeButton(b func() *Board) {
 			ui.Icon(icWand).Style(s.Width(16), s.Height(16), s.TextColor(pal.text), s.When(on, s.TextColor(pal.accent)))
 			ui.Text(msg.Arrange()).Style(s.FontSize(13), s.FontWeight(550), s.TextColor(pal.text), s.When(on, s.TextColor(pal.accent)))
 		})
-	ui.Popover(btn, open, func(ui.Element) {
+	ui.Popover(btn, open, func(panel ui.Element) {
+		glassPanel(panel)
 		ui.Column().Style(s.Width(340), s.Padding(14), s.Gap(12)).Children(func() {
 			ui.Row().Style(s.Align(s.Center)).Children(func() {
 				ui.Text(msg.Arrange()).Style(s.FontWeight(650), s.FontSize(14), s.Grow(1))

@@ -650,19 +650,19 @@ type fakePlayer struct {
 	closed                      bool
 }
 
-func (f *fakePlayer) NativeView() uintptr            { return 0 }
-func (f *fakePlayer) Close() error                   { f.closed = true; return nil }
-func (f *fakePlayer) Load(string)                    {}
-func (f *fakePlayer) Play()                          { f.plays++ }
-func (f *fakePlayer) Pause()                         { f.pauses++ }
-func (f *fakePlayer) Seek(time.Duration)             {}
-func (f *fakePlayer) SetRate(float64)                {}
-func (f *fakePlayer) SetVolume(float64)              {}
-func (f *fakePlayer) SetMuted(bool)                  { f.mutes++ }
-func (f *fakePlayer) SetLoop(bool)                   {}
-func (f *fakePlayer) SetTurn(float64, bool, float64) { f.turns++ }
-func (f *fakePlayer) State() av.PlayerState          { return av.PlayerState{} }
-func (f *fakePlayer) OnChange(func()) io.Closer      { return nopCloser{} }
+func (f *fakePlayer) NativeView() uintptr                     { return 0 }
+func (f *fakePlayer) Close() error                            { f.closed = true; return nil }
+func (f *fakePlayer) Load(string)                             {}
+func (f *fakePlayer) Play()                                   { f.plays++ }
+func (f *fakePlayer) Pause()                                  { f.pauses++ }
+func (f *fakePlayer) Seek(time.Duration)                      {}
+func (f *fakePlayer) SetRate(float64)                         {}
+func (f *fakePlayer) SetVolume(float64)                       {}
+func (f *fakePlayer) SetMuted(bool)                           { f.mutes++ }
+func (f *fakePlayer) SetLoop(bool)                            {}
+func (f *fakePlayer) SetTurn(float64, bool, float64, float64) { f.turns++ }
+func (f *fakePlayer) State() av.PlayerState                   { return av.PlayerState{} }
+func (f *fakePlayer) OnChange(func()) io.Closer               { return nopCloser{} }
 
 type nopCloser struct{}
 
@@ -678,14 +678,15 @@ func TestWallHDRPlayer(t *testing.T) {
 	for range 3 {
 		w.setPlaying(true)
 		w.setMuted(true)
-		w.setTurn(30, true, 1.5)
+		w.setTurn(30, true, 1.5, 0.5)
 	}
 	if f.plays != 1 || f.mutes != 0 || f.turns != 1 {
 		t.Fatalf("told again: %+v", f)
 	}
 	w.setPlaying(false)
-	w.setTurn(30, false, 1.5)
-	if f.pauses != 1 || f.turns != 2 {
+	w.setTurn(30, false, 1.5, 0.5)
+	w.setTurn(30, false, 1.5, 0.045) // another frame
+	if f.pauses != 1 || f.turns != 3 {
 		t.Fatalf("changes untold: %+v", f)
 	}
 	w.used, w.usedAt = a.play.frame, time.Now()

@@ -119,11 +119,13 @@ final class PlayerView: NSView, Player {
     private let playerLayer = AVPlayerLayer()
     private var loop = false
     private var ended = false
-    // The turn SetTurn gives: degrees clockwise, mirrored, and the aspect
-    // of the turned box, 0 for none.
+    // The turn SetTurn gives: degrees clockwise, mirrored, the aspect of
+    // the turned box, 0 for none, and the radius of its corners, a
+    // fraction of its width.
     private var degrees = 0.0
     private var flip = false
     private var aspect = 0.0
+    private var radius = 0.0
     private var observers: [NSKeyValueObservation] = []
     private var itemStatus: NSKeyValueObservation?
     private var endToken: NSObjectProtocol?
@@ -194,6 +196,8 @@ final class PlayerView: NSView, Player {
         guard aspect > 0, bounds.width > 0, bounds.height > 0 else {
             playerLayer.setAffineTransform(.identity)
             playerLayer.frame = bounds
+            playerLayer.cornerRadius = 0
+            playerLayer.masksToBounds = false
             return
         }
         // How much the panes above scale the view, across and down.
@@ -211,6 +215,11 @@ final class PlayerView: NSView, Player {
         playerLayer.setAffineTransform(.identity)
         playerLayer.bounds = CGRect(x: 0, y: 0, width: w, height: h)
         playerLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        // Cut to the item's frame: the view covers the item's bounds on
+        // screen, and shows wherever the window cuts a hole for a view
+        // of the platform, an HDR item's under this one too.
+        playerLayer.cornerRadius = min(radius * w, w / 2, h / 2)
+        playerLayer.masksToBounds = true
         // Mirrored, turned, then scaled back by what the panes scale, so
         // that on screen it turns undistorted. The view's layer is not
         // flipped: y goes up, so a clockwise turn on screen is a negative
@@ -221,11 +230,12 @@ final class PlayerView: NSView, Player {
         playerLayer.setAffineTransform(m)
     }
 
-    func setTurn(degrees: Double, flip: Bool, aspect: Double) {
-        if degrees == self.degrees && flip == self.flip && aspect == self.aspect { return }
+    func setTurn(degrees: Double, flip: Bool, aspect: Double, radius: Double) {
+        if degrees == self.degrees && flip == self.flip && aspect == self.aspect && radius == self.radius { return }
         self.degrees = degrees
         self.flip = flip
         self.aspect = aspect
+        self.radius = radius
         playerLayer.videoGravity = aspect > 0 ? .resizeAspectFill : .resizeAspect
         place()
     }

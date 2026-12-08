@@ -1284,28 +1284,34 @@ func (a *app) itemHDR(item func() *Placement, m *Media, cm *camera, key string) 
 			})
 		})
 		type want struct {
-			playing, muted bool
-			rot, aspect    float64
-			flip           bool
+			playing, muted      bool
+			rot, aspect, radius float64
+			flip                bool
 		}
 		ui.Watch(func() want {
 			a.r()
 			p := item()
 			bx := p.box(m)
 			aspect := float64(bx.W / bx.H)
+			// The hole the view shows through is cut to the frame, but the
+			// view covers the item's bounds on screen, and shows through
+			// the holes of the HDR items under it too: the video is cut
+			// to the frame itself.
+			r, _, _ := frameLook(p, bx, cm.zoom)
+			radius := float64(r / bx.W)
 			if p.Frame == FramePolaroid {
-				aspect = float64(m.Aspect())
+				aspect, radius = float64(m.Aspect()), 0
 			}
 			return want{
 				// Under the viewer it waits, paused.
 				playing: a.plays(p) && a.viewer == nil && !a.modal(),
 				muted:   !(cv.hover == uid && len(cv.sel) == 1 && cv.sel[uid]),
-				rot:     float64(p.Rot), aspect: aspect, flip: p.Flip,
+				rot:     float64(p.Rot), aspect: aspect, radius: radius, flip: p.Flip,
 			}
 		}, func(v, _ want) {
 			h.setMuted(v.muted)
 			h.setPlaying(v.playing)
-			h.setTurn(v.rot, v.flip, v.aspect)
+			h.setTurn(v.rot, v.flip, v.aspect, v.radius)
 		})
 	})
 }

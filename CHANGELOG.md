@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.1
+
+HDR videos stay in their frames.
+
+- Fixed: an HDR video on a wall, turned in a circle or rounded frame, no longer shows outside its frame over another HDR video under it.
+
 ## v1.0.0
 
 True HDR on walls, on MyGo 1.0.

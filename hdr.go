@@ -144,7 +144,7 @@ type wallHDR struct {
 	changes io.Closer
 	// What it was last told, so a frame tells only what changed.
 	playing, muted bool
-	turn           [3]float64
+	turn           [4]float64
 	used           int64 // the frame that last asked for it
 	usedAt         time.Time
 	failed         bool
@@ -230,12 +230,13 @@ func (w *wallHDR) setMuted(on bool) {
 }
 
 // setTurn turns and mirrors the video as its item, of aspect width over
-// height.
-func (w *wallHDR) setTurn(degrees float64, flip bool, aspect float64) {
-	t := [3]float64{degrees, float64(b2f(flip, 1, 0)), aspect}
+// height, and cuts it to the item's frame, of corners rounded by radius,
+// a fraction of its width.
+func (w *wallHDR) setTurn(degrees float64, flip bool, aspect, radius float64) {
+	t := [4]float64{degrees, float64(b2f(flip, 1, 0)), aspect, radius}
 	if t != w.turn {
 		w.turn = t
-		w.view.SetTurn(degrees, flip, aspect)
+		w.view.SetTurn(degrees, flip, aspect, radius)
 	}
 }
 

@@ -57,9 +57,10 @@ type Player interface {
 	// mirrors it left to right when flip, for a view standing upright over
 	// the bounds of a turned box: the video then covers the largest box of
 	// aspect (its width over its height) that turns within the view's
-	// bounds. An aspect of 0 fits the video upright into the bounds, as
-	// it is at first.
-	SetTurn(degrees float64, flip bool, aspect float64)
+	// bounds, cut to that box with its corners rounded by radius, a
+	// fraction of its width (0.5 for a circle). An aspect of 0 fits the
+	// video upright into the bounds, as it is at first.
+	SetTurn(degrees float64, flip bool, aspect float64, radius float64)
 	// State tells where the player is.
 	State() PlayerState
 	// OnChange calls f as the state changes, and a few times a second as

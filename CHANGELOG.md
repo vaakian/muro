@@ -1,8 +1,11 @@
 # Changelog
 
-## Unreleased
+## v1.0.2
+
+A new icon, and a README in Chinese.
 
 - New app icon: the masonry mark from the sidebar, on an indigo tile.
+- The Chinese introduction is now a full README of its own (README.zh-CN.md).
 
 ## v1.0.1
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- New app icon: the masonry mark from the sidebar, on an indigo tile.
+
 ## v1.0.1
 
 HDR videos stay in their frames.
